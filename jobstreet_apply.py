@@ -8,8 +8,9 @@ Alur nyata JobStreet (terverifikasi dari DOM):
   4. Review and submit         → tombol submit terakhir
 
 Aturan:
-  - Hanya lowongan dengan cv_id (match salah satu dari 4 CV) yang diproses.
+  - Hanya lowongan dengan cv_id (match salah satu CV) yang diproses.
   - Pertanyaan yang tidak cocok dengan screening.yaml → STOP, tidak ditebak.
+  - Topik di blocked_topics → SELALU STOP (tidak pernah di-fallback).
   - Submit hanya kalau dipanggil dengan --submit.
 
 Pakai:
@@ -22,25 +23,17 @@ import argparse
 import json
 import re
 import sqlite3
-import sys
-import time
 from pathlib import Path
 
-import yaml
 from playwright.sync_api import sync_playwright
 
-HERE = Path(__file__).resolve().parent
-DB = HERE / "data" / "jobs.db"
-OUT = HERE / "out"
-CV_DIR = HERE / "cv"
-CDP = "http://127.0.0.1:9222"
+import core
 
-CV_TOKENS = {
-    "cv-ai-automation.pdf": ["AI-Automation", "AI Automation"],
-    "cv-ai-engineer.pdf": ["AI-Engineer", "AI Engineer"],
-    "cv-seo.pdf": ["AI-SEO", "SEO"],
-    "cv-ai-marketing.pdf": ["AI-Marketing", "AI Marketing"],
-}
+HERE = Path(__file__).resolve().parent
+DB = core.DB
+OUT = core.OUT
+CV_DIR = core.CV_DIR
+CDP = "http://127.0.0.1:9222"
 
 JS_QUESTIONS = """
 (() => {
@@ -49,7 +42,7 @@ JS_QUESTIONS = """
   const out = [];
 
   // select: pertanyaan ada di <label for="<id>">
-  document.querySelectorAll("select[id^='question-']").forEach((s) => {
+  document.querySelectorAll("select[id^='question-'], select[id^='questionnaire']").forEach((s) => {
     if (!vis(s)) return;
     const lab = document.querySelector(`label[for='${s.id}']`);
     out.push({
@@ -71,7 +64,7 @@ JS_QUESTIONS = """
   const boxes = [...document.querySelectorAll("input[type=checkbox]")].filter((b) => b.offsetParent && /^ID_Q_/.test(b.id));
   const groups = {};
   boxes.forEach((b) => {
-    const m = b.id.match(/^(ID_Q_\d+_V_\d+)_A_\d+$/);
+    const m = b.id.match(/^(ID_Q_\\d+_V_\\d+)_A_\\d+$/);
     if (!m) return;
     (groups[m[1]] = groups[m[1]] || []).push(b);
   });
@@ -84,7 +77,7 @@ JS_QUESTIONS = """
     out.push({ kind: "checkbox", id: gid, question: clean(qtext), options: [] });
   });
 
-  return JSON.stringify(out.slice(0, 20));
+  return JSON.stringify(out.slice(0, 100));
 })()
 """
 
@@ -94,14 +87,23 @@ def log(*a) -> None:
 
 
 def shot(page, name: str) -> str:
-    OUT.mkdir(exist_ok=True)
+    core.OUT.mkdir(exist_ok=True)
     p = OUT / f"{name}.png"
     try:
         # timeout pendek: screenshot hanya bukti, jangan sampai menggagalkan lamaran
         page.screenshot(path=str(p), timeout=8000, animations="disabled")
     except Exception as exc:  # noqa: BLE001
         print(f"   (screenshot dilewati: {str(exc)[:60]})", flush=True)
+        return ""
+    core.harden_file(p)
     return str(p)
+
+
+def _visible_enabled(loc):
+    try:
+        return loc.count() and loc.first.is_visible() and loc.first.is_enabled()
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def click_text(page, text: str, wait: int = 2500) -> bool:
@@ -136,7 +138,15 @@ def click_text(page, text: str, wait: int = 2500) -> bool:
 
 def click_continue(page, tries: int = 3, wait: int = 5000) -> bool:
     """Continue kadang belum muncul tepat setelah upload CV — tunggu dan ulangi."""
-    for i in range(tries):
+    for _ in range(tries):
+        loc = page.locator("[data-testid='continue-button']")
+        try:
+            if loc.count() and loc.first.is_visible() and loc.first.is_enabled():
+                loc.first.click(timeout=8000)
+                page.wait_for_timeout(wait)
+                return True
+        except Exception:  # noqa: BLE001
+            pass
         if click_text(page, "Continue", wait):
             return True
         page.wait_for_timeout(3000)
@@ -147,8 +157,47 @@ def click_continue(page, tries: int = 3, wait: int = 5000) -> bool:
     return False
 
 
-def pick_or_upload_resume(page, cv_key: str) -> str:
-    tokens = CV_TOKENS.get(cv_key, [cv_key])
+SUBMIT_SELECTORS = (
+    "[data-testid='review-submit-application']",
+    "button:has-text('Submit application')",
+    "button:has-text('Kirim lamaran')",
+    "button:text-is('Submit')",
+    "button:text-is('Kirim')",
+    "[role=button]:text-is('Submit')",
+)
+
+
+def find_submit_button(page):
+    """Return locator tombol submit yang terlihat & aktif, atau None.
+
+    Hati-hati: tombol konfirmasi "Submitted"/"Terkirim" tidak boleh ikut match.
+    """
+    for sel in SUBMIT_SELECTORS:
+        loc = page.locator(sel)
+        try:
+            n = loc.count()
+        except Exception:  # noqa: BLE001
+            continue
+        for i in range(min(n, 4)):
+            el = loc.nth(i)
+            try:
+                if not (el.is_visible() and el.is_enabled()):
+                    continue
+                label = ""
+                try:
+                    label = ((el.inner_text() or "") + " " + (el.get_attribute("aria-label") or "")).lower()
+                except Exception:  # noqa: BLE001
+                    pass
+                if "submitted" in label or "terkirim" in label:
+                    continue
+                return el
+            except Exception:  # noqa: BLE001
+                continue
+    return None
+
+
+def pick_or_upload_resume(page, cv_key: str, conn: sqlite3.Connection | None = None) -> str:
+    tokens = core.cv_tokens(conn, cv_key) or ([cv_key] if cv_key else [])
 
     # 1) klik radio CV lewat JS (paling andal: label/div pembungkus tidak konsisten)
     for tok in tokens:
@@ -176,7 +225,7 @@ def pick_or_upload_resume(page, cv_key: str) -> str:
     for tok in tokens:
         try:
             label = page.locator("label").filter(has_text=tok).first
-            if label.count():
+            if label.count() and label.is_visible():
                 label.click()
                 page.wait_for_timeout(1200)
                 return f"dipilih: {tok}"
@@ -222,6 +271,11 @@ def pick_or_upload_resume(page, cv_key: str) -> str:
     return "GAGAL unggah/pilih resume"
 
 
+def resume_failed(resume: str) -> bool:
+    r = (resume or "").lower()
+    return r.startswith("gagal") or "tidak ditemukan" in r or "tidak ada" in r or "tidak ketemu" in r
+
+
 def write_cover_letter(page, letter: str) -> str:
     if not letter:
         return "surat kosong"
@@ -232,7 +286,7 @@ def write_cover_letter(page, letter: str) -> str:
                 "label:has-text('Tulis surat lamaran')"):
         try:
             loc = page.locator(sel).first
-            if loc.count():
+            if loc.count() and loc.is_visible():
                 loc.click()
                 page.wait_for_timeout(1800)
                 opened = True
@@ -241,7 +295,9 @@ def write_cover_letter(page, letter: str) -> str:
             continue
 
     try:
-        ta = page.locator("textarea[id*='coverLetter'], textarea").first
+        ta = page.locator("textarea[id*='coverLetter']").first
+        if not (ta.count() and ta.is_visible()):
+            ta = page.locator("textarea").first
         if ta.count() and ta.is_visible():
             ta.click()
             ta.fill(letter)
@@ -273,26 +329,47 @@ def answer_candidates(want: str) -> list[str]:
 
 def resolve_value(rule_value: str, screen: dict) -> str:
     if rule_value == "salary":
-        return screen.get("expected_salary_text", "")
+        return str(screen.get("expected_salary_text", "") or "")
     if rule_value == "experience":
-        return screen.get("years_experience_text", "")
+        return str(screen.get("years_experience_text", "") or "")
     if rule_value == "qualification":
-        return screen.get("qualification_text", "")
-    return rule_value
+        return str(screen.get("qualification_text", "") or "")
+    return str(rule_value or "")
+
+
+def is_blocked(question: str, screen: dict) -> bool:
+    """Topik terblokir (regex, case-insensitive) → tidak boleh dijawab otomatis."""
+    q = question or ""
+    for pat in screen.get("blocked_topics") or []:
+        try:
+            if re.search(str(pat), q, re.I):
+                return True
+        except re.error:
+            if str(pat).lower() in q.lower():
+                return True
+    return False
 
 
 def match_rule(question: str, screen: dict) -> str | None:
-    q = question.lower()
-    for bad in screen.get("blocked_topics") or []:
-        if bad.lower() in q:
-            return None
+    q = question or ""
+    if is_blocked(q, screen):
+        return None
     for rule in screen.get("rules") or []:
+        if not isinstance(rule, dict):
+            continue
+        pat = rule.get("match")
+        if not isinstance(pat, str):
+            continue
         try:
-            if re.search(rule["match"], q, re.I):
-                return resolve_value(rule["value"], screen)
+            if re.search(pat, q, re.I):
+                return resolve_value(rule.get("value", ""), screen)
         except re.error:
             continue
     return None
+
+
+def positive_fallback_enabled(screen: dict) -> bool:
+    return bool(screen.get("positive_fallback", False))
 
 
 POSITIVE_WORDS = (
@@ -315,12 +392,11 @@ def positive_pick(options: list[str]) -> str | None:
         if not t:
             continue
         score = 0.0
-        padded = f" {t} "
         for k in POSITIVE_WORDS:
-            if k in t:
+            if core.phrase_in(k, t):
                 score += 2
         for k in NEGATIVE_WORDS:
-            if padded.startswith(f" {k} ") or f" {k} " in padded:
+            if core.phrase_in(k, t):
                 score -= 3
         score += min(len(t), 40) / 100  # tie-break: opsi yang lebih spesifik
         if score > best_score:
@@ -330,20 +406,22 @@ def positive_pick(options: list[str]) -> str | None:
 
 def pick_option(options: list[str], want: str) -> str | None:
     """Cocokkan jawaban ke opsi: exact dulu, lalu substring, lalu angka."""
-    w = want.strip().lower()
+    w = (want or "").strip().lower()
+    if not w:
+        return None
     for o in options:
-        if o.strip().lower() == w:
+        if (o or "").strip().lower() == w:
             return o
     for o in options:
-        if w and w in o.strip().lower():
+        if w in (o or "").strip().lower():
             return o
-    nums_w = re.findall(r"\d+", want.replace(".", "").replace(",", ""))
+    nums_w = re.findall(r"\d+", (want or "").replace(".", "").replace(",", ""))
     # angka hanya dipakai kalau jawabannya memang singkat & numerik ("4 years", "Rp 10 million").
     # Tanpa penjagaan ini, "Bachelor Degree (S1)" cocok ke "Diploma 1" karena angka 1.
-    if nums_w and re.fullmatch(r"[^\d]{0,14}\d+[^\d]{0,14}", want.strip()):
+    if nums_w and re.fullmatch(r"[^\d]{0,14}\d+[^\d]{0,14}", (want or "").strip()):
         target = nums_w[0]
         for o in options:
-            if target in re.findall(r"\d+", o.replace(".", "").replace(",", "")):
+            if target in re.findall(r"\d+", (o or "").replace(".", "").replace(",", "")):
                 return o
     return None
 
@@ -373,29 +451,67 @@ def click_radio_by_text(page, question: str, text: str) -> bool:
     return str(res) == "clicked"
 
 
-def answer_questions(page, screen: dict) -> tuple[int, list[str]]:
+def _append_question_log(entry: dict) -> None:
+    try:
+        core.ensure_out_dirs()
+        p = OUT / "questions.jsonl"
+        with p.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        core.harden_file(p)
+    except OSError:
+        pass
+
+
+def _qkey(q: dict) -> str:
+    return f"{q.get('kind', '')}|{q.get('id') or q.get('question', '')}"
+
+
+def answer_questions(page, screen: dict, job_id: str = "",
+                     _processed: set[str] | None = None, _depth: int = 0) -> tuple[int, list[str]]:
     try:
         qs = json.loads(page.evaluate(JS_QUESTIONS))
     except Exception as exc:  # noqa: BLE001
         return 0, [f"gagal baca pertanyaan: {exc}"]
 
     answered, unresolved = 0, []
-    log_path = OUT / "questions.jsonl"
-    for q in qs:
-        question = q.get("question", "")
-        want = match_rule(question, screen)
-        # arahan user: pertanyaan pengalaman Ya/Tidak yang belum punya aturan
-        # dijawab positif (bisa & bersedia) selama opsinya memang Ya/Tidak.
-        if not want and q["kind"] in ("radio", "checkbox") and screen.get("positive_fallback", True):
-            want = "Yes"
-        if not want:
-            unresolved.append(f"[{q['kind']}] {question[:110]}")
-            with log_path.open("a") as fh:
-                fh.write(json.dumps({"q": question, "kind": q["kind"], "answer": None}) + "\n")
-            continue
+    fallback_on = positive_fallback_enabled(screen)
+    processed = _processed if _processed is not None else set()
 
+    def logq(question: str, kind: str, answer, status: str) -> None:
+        _append_question_log({
+            "ts": core.now_iso(), "job_id": job_id, "q": question, "kind": kind,
+            "answer": answer, "status": status,
+        })
+
+    for q in qs:
+        key = _qkey(q)
+        if key in processed:
+            continue
+        processed.add(key)
+        question = q.get("question", "")
+        kind = q.get("kind", "")
         try:
-            if q["kind"] == "select":
+            # 1) Topik terblokir SELALU berhenti — tidak pernah di-fallback.
+            if is_blocked(question, screen):
+                unresolved.append(f"[blocked] {question[:110]}")
+                logq(question, kind, None, "blocked")
+                continue
+
+            want = match_rule(question, screen)
+            status = "answered"
+
+            # 2) arahan user: pertanyaan yang belum punya aturan dijawab positif
+            #    HANYA jika positive_fallback: true (default false).
+            if not want:
+                if fallback_on and kind in ("radio", "checkbox"):
+                    want = "Yes"
+                    status = "fallback"
+                else:
+                    unresolved.append(f"[{kind}] {question[:110]}")
+                    logq(question, kind, None, "unresolved")
+                    continue
+
+            if kind == "select":
                 sel = page.locator(f"select[id='{q['id']}']").first
                 opt = None
                 for cand in answer_candidates(want):
@@ -405,19 +521,26 @@ def answer_questions(page, screen: dict) -> tuple[int, list[str]]:
                 if opt:
                     sel.select_option(label=opt)
                     answered += 1
-                elif screen.get("positive_fallback", True):
-                    # arahan user: selalu pilih opsi paling positif/berpeluang lolos
+                    question = f"{question}  [pick: {opt}]" if status == "fallback" else question
+                elif fallback_on:
                     best = positive_pick(q.get("options", []))
                     if best:
                         sel.select_option(label=best)
                         opt = best
                         answered += 1
+                        status = "fallback"
                         question += f"  [positif: {best}]"
                     else:
                         unresolved.append(f"opsi '{want}' tidak ada di: {question[:80]}")
+                        logq(question, kind, want, "unresolved")
+                        continue
                 else:
                     unresolved.append(f"opsi '{want}' tidak ada di: {question[:80]}")
-            elif q["kind"] == "checkbox":
+                    logq(question, kind, want, "unresolved")
+                    continue
+                logq(question, kind, want, status)
+
+            elif kind == "checkbox":
                 # grup centang (mis. "Produk Microsoft Office apa saja yang bisa kamu gunakan?")
                 question_l = question.lower()
                 if any(k in question_l for k in ("menilai", "rate your", "level of", "proficiency", "tingkat kemampuan")):
@@ -429,7 +552,7 @@ def answer_questions(page, screen: dict) -> tuple[int, list[str]]:
                 else:
                     mode = "all"
                 res = page.evaluate(
-                    """([gid, question, mode]) => {
+                    """([gid, question, mode, wantLow]) => {
                       const clean = (s) => (s || "").replace(/[\\u2060\\u00a0]/g, " ").replace(/\\s+/g, " ").trim().toLowerCase();
                       let boxes = [...document.querySelectorAll("input[type=checkbox]")].filter((b) => b.id.startsWith(gid + "_A_"));
                       if (!boxes.length) {
@@ -448,11 +571,36 @@ def answer_questions(page, screen: dict) -> tuple[int, list[str]]:
                         language: /(english|inggris|indonesia|indonesian)/,
                         industry: /(marketing|pemasaran|teknologi|technology|e-?commerce|retail|advertis|media|startup|it\\b|software|profesional|professional)/,
                       }[mode === "single" ? "language" : mode];
-
                       const label = (cb) => {
                         const lab = (cb.labels && cb.labels[0]) || cb.closest("label");
                         return clean(lab ? lab.innerText : "");
                       };
+                      const isNo = /^(no|tidak|none|belum|not available|tidak bersedia)$/.test(wantLow);
+                      const isYes = /^(yes|ya|bersedia|siap)$/.test(wantLow);
+
+                      if (isNo) {
+                        // jawaban eksplisit "No": centang opsi negatif bila ada, lepas sisanya
+                        let picked = false, changed = 0;
+                        for (const cb of boxes) {
+                          const t = label(cb);
+                          const wanted = !picked && (neg.test(t) || (wantLow && t.includes(wantLow)));
+                          if (wanted) picked = true;
+                          if (cb.checked !== wanted) { cb.click(); changed++; }
+                        }
+                        return "clicked:" + (changed || 1);
+                      }
+                      if (wantLow && !isYes) {
+                        // jawaban spesifik (bukan Ya/No): centang opsi yang cocok, lepas sisanya
+                        let picked = 0, changed = 0;
+                        for (const cb of boxes) {
+                          const t = label(cb);
+                          const wanted = t.includes(wantLow);
+                          if (wanted) picked++;
+                          if (cb.checked !== wanted) { cb.click(); changed++; }
+                        }
+                        if (!picked) return "no-option";
+                        return "clicked:" + (changed || 1);
+                      }
 
                       if (mode === "single") {
                         // pilihan tunggal: ambil level paling tinggi, lepas sisanya
@@ -472,8 +620,7 @@ def answer_questions(page, screen: dict) -> tuple[int, list[str]]:
 
                       let changed = 0;
                       for (const cb of boxes) {
-                        const lab = (cb.labels && cb.labels[0]) || cb.closest("label");
-                        const t = clean(lab ? lab.innerText : "");
+                        const t = label(cb);
                         if (prefer) {
                           // pilih tepat yang relevan: centang yang cocok, lepas sisanya
                           const wanted = prefer.test(t) && !neg.test(t);
@@ -483,17 +630,20 @@ def answer_questions(page, screen: dict) -> tuple[int, list[str]]:
                           changed++;
                         }
                       }
+                      if (!boxes.some((cb) => cb.checked)) return "no-option";
                       return changed ? "clicked:" + changed : "sudah-ok";
                     }""",
-                    [q["id"], question, mode],
+                    [q["id"], question, mode, (want or "").strip().lower()],
                 )
                 if str(res).startswith("clicked") or str(res) == "sudah-ok":
                     answered += 1
+                    logq(question, kind, want, status)
                 else:
                     unresolved.append(f"{res} pada: {question[:70]}")
+                    logq(question, kind, want, "unresolved")
             else:
                 res = page.evaluate(
-                    """([question, values, fallback]) => {
+                    """([question, values]) => {
                       const clean = (s) => (s || "").replace(/[\\u2060\\u00a0]/g, " ").replace(/\\s+/g, " ").trim().toLowerCase();
                       const fs = [...document.querySelectorAll("fieldset[role='radiogroup']")]
                         .find((f) => clean((f.querySelector("legend") || {}).innerText || "").includes(clean(question).slice(0, 60)));
@@ -514,16 +664,14 @@ def answer_questions(page, screen: dict) -> tuple[int, list[str]]:
                           return "clicked:" + hit.t.slice(0, 30);
                         }
                       }
-                      if (fallback) {
-                        return "no-option:" + JSON.stringify({ texts: radios.map((x) => x.t), values: values });
-                      }
                       return "no-option:" + JSON.stringify({ texts: radios.map((x) => x.t), values: values });
                     }""",
-                    [question, answer_candidates(want), bool(screen.get("positive_fallback", True))],
+                    [question, answer_candidates(want)],
                 )
                 if str(res).startswith("clicked"):
                     answered += 1
-                elif str(res).startswith("no-option") and screen.get("positive_fallback", True):
+                    logq(question, kind, want, status)
+                elif str(res).startswith("no-option") and fallback_on:
                     best = None
                     try:
                         payload = json.loads(str(res)[len("no-option:"):])
@@ -533,81 +681,126 @@ def answer_questions(page, screen: dict) -> tuple[int, list[str]]:
                     if best and click_radio_by_text(page, question, best):
                         answered += 1
                         question += f"  [positif: {best}]"
+                        logq(question, kind, want, "fallback")
                     else:
                         unresolved.append(f"{res} pada: {question[:70]}")
+                        logq(question, kind, want, "unresolved")
                 else:
                     unresolved.append(f"{res} pada: {question[:70]}")
+                    logq(question, kind, want, "unresolved")
             page.wait_for_timeout(600)
         except Exception as exc:  # noqa: BLE001
             unresolved.append(f"error saat menjawab '{question[:60]}': {str(exc)[:70]}")
-        with log_path.open("a") as fh:
-            fh.write(json.dumps({"q": question, "kind": q["kind"], "answer": want}) + "\n")
+            logq(question, kind, None, "error")
+
+    # pertanyaan kondisional bisa muncul setelah pertanyaan sebelumnya dijawab:
+    # scan ulang maksimal 2x selama ada kemajuan dan tidak ada unresolved
+    if answered and not unresolved and _depth < 2:
+        try:
+            again = json.loads(page.evaluate(JS_QUESTIONS))
+        except Exception:  # noqa: BLE001
+            again = []
+        if any(_qkey(q) not in processed for q in again):
+            more_answered, more_unresolved = answer_questions(
+                page, screen, job_id=job_id, _processed=processed, _depth=_depth + 1,
+            )
+            answered += more_answered
+            unresolved.extend(more_unresolved)
     return answered, unresolved
 
 
-def run_flow(page, job_id: str, row, letter: str, screen: dict, submit: bool) -> dict:
+def run_flow(page, job_id: str, row, letter: str, screen: dict, submit: bool,
+             conn: sqlite3.Connection | None = None) -> dict:
     """Satu alur lamaran JobStreet. Return dict hasil, tidak pernah menebak jawaban."""
     page.goto(f"https://id.jobstreet.com/job/{job_id}/apply",
               wait_until="domcontentloaded", timeout=60000)
     page.wait_for_timeout(4000)
 
-    # sebagian employer mengalihkan lamaran ke situs karir mereka sendiri
-    if "id.jobstreet.com/job/" not in (page.url or "") or "/apply" not in (page.url or ""):
-        return {"result": "external_site", "url": page.url}
+    # sebagian employer mengalihkan lamaran ke situs karir mereka sendiri;
+    # redirect ke halaman login = sesi kedaluwarsa, bukan lowongan eksternal.
+    # URL modern bisa /id/job/<id>/apply maupun /job/<id>/apply.
+    url = page.url or ""
+    low = url.lower()
+    if "jobstreet.com" not in low or "/apply" not in low:
+        if any(k in low for k in ("login", "/auth", "accounts.seek", "seek.com", "signin")):
+            return {"result": "login_required", "url": url}
+        return {"result": "external_site", "url": url}
 
-    resume = pick_or_upload_resume(page, row["cv_id"])
+    resume = pick_or_upload_resume(page, row["cv_id"], conn=conn)
+    if resume_failed(resume):
+        return {"result": "needs_review", "resume": resume,
+                "unresolved": [f"resume: {resume}"], "shot": shot(page, f"apply2-{job_id}")}
+
     surat = write_cover_letter(page, letter)
 
     if not click_continue(page):
         return {"result": "no_continue", "resume": resume, "surat": surat}
 
-    answered, unresolved = answer_questions(page, screen)
+    q_state: set[str] = set()
+    answered, unresolved = answer_questions(page, screen, job_id=job_id, _processed=q_state)
     info = {"resume": resume, "surat": surat, "answered": answered, "unresolved": unresolved}
     if unresolved:
         info["result"] = "needs_review"
         info["shot"] = shot(page, f"apply2-{job_id}")
         return info
 
-    for _ in range(2):
+    # langkah setelah pertanyaan bisa bervariasi (role-requirements, update profil,
+    # review, dsb): klik Continue sampai tombol Submit muncul (maks 4 langkah) dan
+    # jawab pertanyaan baru yang mungkin muncul di langkah berikutnya.
+    for _ in range(4):
+        if find_submit_button(page) is not None:
+            break
         if not click_continue(page, tries=2):
             break
+        more_ans, more_unres = answer_questions(page, screen, job_id=job_id, _processed=q_state)
+        info["answered"] += more_ans
+        if more_unres:
+            info["unresolved"] = more_unres
+            info["result"] = "needs_review"
+            info["shot"] = shot(page, f"apply2-{job_id}")
+            return info
     info["shot"] = shot(page, f"apply3-{job_id}")
 
+    btn = find_submit_button(page)
     if not submit:
-        info["result"] = "ready"
+        info["result"] = "ready" if btn is not None else "submit_button_not_found"
         return info
-
-    for sel in ("button:has-text('Submit application')", "button:has-text('Kirim lamaran')",
-                "button:has-text('Submit')", "[role=button]:has-text('Submit')"):
-        loc = page.locator(sel).first
-        try:
-            if loc.count() and loc.is_visible():
-                loc.click()
-                page.wait_for_timeout(7000)
-                info["result"] = "submitted"
-                info["shot"] = shot(page, f"apply-done-{job_id}")
-                return info
-        except Exception:  # noqa: BLE001
-            continue
-    info["result"] = "submit_not_found"
+    if btn is None:
+        info["result"] = "submit_button_not_found"
+        return info
+    try:
+        btn.scroll_into_view_if_needed(timeout=3000)
+    except Exception:  # noqa: BLE001
+        pass
+    btn.click(timeout=8000)
+    page.wait_for_timeout(7000)
+    after_url = (page.url or "").lower()
+    if any(k in after_url for k in ("login", "/auth", "accounts.seek", "seek.com")):
+        info["result"] = "login_required"
+        info["shot"] = shot(page, f"apply-done-{job_id}")
+        return info
+    # verifikasi: tombol submit harus sudah hilang (halaman konfirmasi/redirect)
+    still = find_submit_button(page) is not None
+    info["result"] = "submit_unconfirmed" if still else "submitted"
+    info["shot"] = shot(page, f"apply-done-{job_id}")
     return info
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--prepare", help="portal:job_id")
-    ap.add_argument("--submit", help="portal:job_id")
+    g = ap.add_mutually_exclusive_group(required=True)
+    g.add_argument("--prepare", help="portal:job_id — isi formulir, jangan submit")
+    g.add_argument("--submit", help="portal:job_id — isi formulir lalu submit")
     ap.add_argument("--cdp", default=CDP)
     args = ap.parse_args()
 
     target = args.prepare or args.submit
-    if not target:
-        ap.print_help()
-        return 1
-    portal, job_id = target.split(":", 1)
+    portal, sep, job_id = target.partition(":")
+    if not sep or not job_id or portal != "jobstreet":
+        log("target harus berbentuk jobstreet:<job_id>")
+        return 2
 
-    conn = sqlite3.connect(DB)
-    conn.row_factory = sqlite3.Row
+    conn = core.connect()
     row = conn.execute("SELECT * FROM jobs WHERE portal=? AND job_id=?", (portal, job_id)).fetchone()
     if not row:
         log(f"{target} tidak ada di DB")
@@ -615,11 +808,17 @@ def main() -> int:
     if not row["cv_id"]:
         log("STOP: lowongan tidak match dengan CV mana pun")
         return 1
+    if args.submit and core.has_submitted_or_unconfirmed(conn, portal, job_id):
+        log("STOP: lowongan ini sudah pernah terkirim / belum terkonfirmasi (ada di applications)")
+        return 1
 
-    profile = yaml.safe_load((HERE / "profile.yaml").read_text()) or {}
-    screen = yaml.safe_load((HERE / "screening.yaml").read_text()) or {}
-    letter_file = OUT / "coverletters" / f"{portal}-{job_id}.md"
-    letter = letter_file.read_text().split("---", 1)[-1].strip() if letter_file.exists() else ""
+    profile = core.load_profile()
+    screen = core.load_screen()
+    cfg = core.load_config()
+    if not core.preflight_ok(profile, screen, cfg):
+        return 2
+    letter_file = core.COVERLETTER_DIR / f"{portal}-{job_id}.md"
+    letter = letter_file.read_text(encoding="utf-8").split("---", 1)[-1].strip() if letter_file.exists() else ""
 
     log(f"lowongan : {row['title']} — {row['company']}")
     log(f"CV       : {row['cv_id']}")
@@ -627,66 +826,44 @@ def main() -> int:
 
     with sync_playwright() as pw:
         browser = pw.chromium.connect_over_cdp(args.cdp, timeout=20000)
-        page = browser.contexts[0].new_page()
-        page.goto(f"https://id.jobstreet.com/job/{job_id}/apply",
-                  wait_until="domcontentloaded", timeout=60000)
-        page.wait_for_timeout(4000)
-        shot(page, f"apply1-{job_id}")
-
-        log("resume   :", pick_or_upload_resume(page, row["cv_id"]))
-        log("surat    :", write_cover_letter(page, letter))
-
-        if not click_text(page, "Continue", 5000):
-            log("Continue tidak ketemu — berhenti")
+        if not browser.contexts:
+            log("Chrome tidak punya context/tab — buka Chrome bot dulu (start-chrome.bat)")
             return 1
-        shot(page, f"apply2-{job_id}")
-
-        answered, unresolved = answer_questions(page, screen)
-        log(f"\npertanyaan terjawab: {answered} | belum: {len(unresolved)}")
-        for u in unresolved:
-            log(f"  ? {u}")
-
-        if unresolved:
-            log("\nSTOP: ada pertanyaan yang tidak bisa dijawab dari aturan. Tidak dilanjutkan.")
-            log(f"tambahkan aturannya di screening.yaml, lalu ulangi. screenshot: {shot(page, f'apply2-{job_id}')}")
-            return 2
-
-        # lanjut step 3 (update profile) → step 4 (review)
-        for step in range(2):
-            if not click_text(page, "Continue", 4500):
-                break
-        shot(page, f"apply3-{job_id}")
-
-        if not args.submit:
-            log("\nsiap submit. jalankan dengan --submit untuk mengirim.")
-            return 0
-
-        submitted = False
-        for sel in ("button:has-text('Submit application')", "button:has-text('Kirim lamaran')",
-                    "button:has-text('Submit')", "[role=button]:has-text('Submit')"):
-            loc = page.locator(sel).first
+        page = browser.contexts[0].new_page()
+        try:
+            info = run_flow(page, job_id, row, letter, screen, submit=bool(args.submit), conn=conn)
+        except Exception as exc:  # noqa: BLE001
+            info = {"result": "error", "error": str(exc)[:150]}
+        finally:
             try:
-                if loc.count() and loc.is_visible():
-                    loc.click()
-                    page.wait_for_timeout(7000)
-                    submitted = True
-                    break
+                page.close()
             except Exception:  # noqa: BLE001
-                continue
+                pass
 
-        after = shot(page, f"apply-done-{job_id}")
-        result = "submitted" if submitted else "submit_button_not_found"
-        conn.execute(
-            "INSERT INTO applications (portal, job_id, applied_at, cv_path, cover_letter, result, evidence)"
-            " VALUES (?,?,?,?,?,?,?)",
-            (portal, job_id, time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime()),
-             row["cv_id"], str(letter_file), result, after),
-        )
-        if submitted:
-            conn.execute("UPDATE jobs SET status='applied' WHERE portal=? AND job_id=?", (portal, job_id))
-        conn.commit()
-        log(f"\n{result} | bukti: {after}")
-        return 0 if submitted else 1
+    log(f"hasil    : {info.get('result')}")
+    log(f"resume   : {info.get('resume', '')}")
+    log(f"surat    : {info.get('surat', '')}")
+    log(f"terjawab : {info.get('answered', 0)} | belum: {len(info.get('unresolved') or [])}")
+    for u in info.get("unresolved") or []:
+        log(f"  ? {u}")
+
+    if not args.submit:
+        if info.get("result") == "needs_review":
+            log("\nSTOP: ada pertanyaan yang tidak bisa dijawab dari aturan. Tidak dilanjutkan.")
+            log(f"screenshot: {info.get('shot', '')}")
+            return 2
+        log("\nsiap submit. jalankan dengan --submit untuk mengirim.")
+        return 0 if info.get("result") == "ready" else 1
+
+    core.record_application(conn, portal, job_id, row["cv_id"], str(letter_file),
+                            info.get("result", "unknown"), info.get("shot", ""))
+    if info.get("result") == "submitted":
+        conn.execute("UPDATE jobs SET status='applied' WHERE portal=? AND job_id=?", (portal, job_id))
+    conn.commit()
+    log(f"\n{info.get('result')} | bukti: {info.get('shot', '')}")
+    if info.get("result") == "needs_review":
+        return 2
+    return 0 if info.get("result") == "submitted" else 1
 
 
 if __name__ == "__main__":

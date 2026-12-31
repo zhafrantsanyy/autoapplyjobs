@@ -8,11 +8,12 @@ Dipakai untuk notifikasi harian:
 from __future__ import annotations
 
 import argparse
-import sqlite3
-from pathlib import Path
+import re
 
-HERE = Path(__file__).resolve().parent
-DB = HERE / "data" / "jobs.db"
+import core
+
+HERE = core.HERE
+DB = core.DB
 
 # nama yang bukan perusahaan asli / agregator — jangan tampilkan sebagai "perusahaan ternama"
 AGGREGATORS = (
@@ -22,7 +23,7 @@ AGGREGATORS = (
 
 
 def is_real_company(name: str | None) -> bool:
-    n = (name or "").strip().lower()
+    n = re.sub(r"\s+", " ", (name or "").strip().lower())
     if len(n) < 3:
         return False
     return not any(a in n for a in AGGREGATORS)
@@ -34,27 +35,38 @@ def main() -> int:
     ap.add_argument("--limit", type=int, default=12)
     args = ap.parse_args()
 
-    conn = sqlite3.connect(DB, timeout=30)
-    conn.row_factory = sqlite3.Row
+    conn = core.connect()
 
     # kandidat: skor tinggi + CV match, tapi lamarannya manual
     rows = conn.execute(
         """
         SELECT j.portal, j.job_id, j.title, j.company, j.score, j.cv_id, j.location,
-               COALESCE(a.result, '') AS app_result,
-               COALESCE(j.easy_apply, -1) AS easy
+               j.url AS job_url, COALESCE(j.easy_apply, -1) AS easy
         FROM jobs j
-        LEFT JOIN applications a ON a.portal = j.portal AND a.job_id = j.job_id
         WHERE j.cv_id IS NOT NULL
-          AND j.status IN ('scored')
+          AND j.status = 'scored'
           AND j.score >= ?
-          AND (a.result IS NULL OR a.result IN ('draft', 'external_site'))
-          AND ((j.portal = 'linkedin' AND COALESCE(j.easy_apply, -1) = 0)
-               OR (j.portal = 'jobstreet' AND a.result = 'external_site'))
+          AND NOT EXISTS (
+              SELECT 1 FROM applications a
+              WHERE a.portal = j.portal AND a.job_id = j.job_id AND a.result = 'submitted'
+          )
+          AND (
+              (j.portal = 'linkedin' AND COALESCE(j.easy_apply, -1) = 0)
+              OR (j.portal = 'jobstreet' AND EXISTS (
+                  SELECT 1 FROM applications a2
+                  WHERE a2.portal = j.portal AND a2.job_id = j.job_id
+                    AND a2.result = 'external_site'
+              ))
+              OR j.portal IN ('dealls', 'kalibrr', 'karirhub', 'himalayas')
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM applications a3
+              WHERE a3.portal = j.portal AND a3.job_id = j.job_id
+                AND a3.result IN ('submitted', 'skipped')
+          )
         ORDER BY j.score DESC
-        LIMIT ?
         """,
-        (args.min_score, args.limit * 3),
+        (args.min_score,),
     ).fetchall()
 
     picked = []
@@ -63,9 +75,12 @@ def main() -> int:
             continue
         if r["portal"] == "linkedin" and r["easy"] == 1:
             continue
-        if any(w in (r["title"] or "").lower() for w in ("mandarin", "cantonese", "japanese", "korean")):
+        if any(w in (r["title"] or "").lower()
+               for w in ("mandarin", "cantonese", "japanese", "korean")):
             continue
         picked.append(r)
+        if len(picked) >= args.limit:
+            break
         if len(picked) >= args.limit:
             break
 
@@ -74,10 +89,15 @@ def main() -> int:
 
     print("Lowongan bagus yang perlu dilamar MANUAL (lamaran dialihkan ke situs employer):")
     for r in picked:
-        url = (f"https://id.jobstreet.com/job/{r['job_id']}"
-               if r["portal"] == "jobstreet"
-               else f"https://www.linkedin.com/jobs/view/{r['job_id']}/")
-        print(f"  [{r['score']:.0f}] {r['title'][:56]} — {r['company'][:30]} "
+        url = r["job_url"] or ""
+        if not url:
+            if r["portal"] == "jobstreet":
+                url = f"https://id.jobstreet.com/job/{r['job_id']}"
+            elif r["portal"] == "linkedin":
+                url = f"https://www.linkedin.com/jobs/view/{r['job_id']}/"
+            else:
+                url = f"https://dealls.com/loker/{r['job_id']}"
+        print(f"  [{r['score']:.0f}] {(r['title'] or '')[:56]} — {(r['company'] or '')[:30]} "
               f"({r['location'] or '-'})")
         print(f"        CV: {r['cv_id']} | {url}")
     return 0

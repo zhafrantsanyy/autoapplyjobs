@@ -6,13 +6,17 @@ Heuristik, tanpa LLM (gratis & cepat). Skor 0-100:
   skill match        30  (skill di deskripsi, maks 6 skill dihitung)
   lokasi             15
   fresh (<=14 hari)  10
-  penalti seniority -25  (lowongan senior/lead padahal level junior)
-  dealbreaker        -> status 'skipped' (skor 0)
+  penalti seniority -25  (lowongan senior/lead padahal level junior/mid)
+  flag scam/red-flag -15 (indikasi lowongan mencurigakan; tidak auto-skip)
+  dealbreaker/gaji di bawah minimum -> status 'skipped' (skor 0)
+
+Pencocokan memakai batas kata (bukan substring): "intern" tidak membuang
+"International", "api" tidak cocok ke "capital".
 
 Pakai:
     python score.py              # skor semua status=new
     python score.py --top 15
-    python score.py --rescore    # hitung ulang semua yang sudah scored
+    python score.py --rescore    # hitung ulang semua yang sudah scored/skipped
 """
 from __future__ import annotations
 
@@ -20,83 +24,229 @@ import argparse
 import json
 import re
 import sqlite3
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
+from datetime import datetime, timezone
 
-import yaml
+import core
 
-HERE = Path(__file__).resolve().parent
-DB = HERE / "data" / "jobs.db"
+HERE = core.HERE
+DB = core.DB
 PROFILE = HERE / "profile.yaml"
+
+_INDUSTRIAL = ("instrument", "plc", "maintenance", "mechanical", "electrical", "hvac", "cnc")
+_ADJACENT = ("analyst", "data", "business intelligence", "bi", "marketing", "content", "brand",
+             "growth", "operations", "product", "business development", "customer success",
+             "project", "automation")
+
+# padanan istilah umum (skill/role) supaya tidak gagal cocok hanya karena beda singkatan
+TERM_ALIASES = {
+    "js": ("javascript",),
+    "javascript": ("js",),
+    "ml": ("machine learning",),
+    "machine learning": ("ml",),
+    "k8s": ("kubernetes",),
+    "kubernetes": ("k8s",),
+    "powerbi": ("power bi",),
+    "power bi": ("powerbi",),
+    "adwords": ("google ads",),
+    "google ads": ("adwords",),
+    "ga4": ("google analytics",),
+    "google analytics": ("ga4",),
+    "seo": ("search engine optimization",),
+    "search engine optimization": ("seo",),
+    "gcp": ("google cloud",),
+    "google cloud": ("gcp",),
+    "aws": ("amazon web services",),
+    "amazon web services": ("aws",),
+    "sql": ("mysql", "postgresql", "mariadb", "sql server"),
+    "api": ("rest api",),
+}
+
+# red flags lowongan mencurigakan (dinilai sebagai penalti + alasan, bukan auto-skip)
+_SCAM_PATTERNS = [
+    re.compile(r"biaya\s+(administrasi|pendaftaran|registrasi|pelatihan|seragam|medical)", re.I),
+    re.compile(r"\b(deposit|uang jaminan|wajib bayar|pay to apply|registration fee|"
+               r"training fee|security deposit)\b", re.I),
+    re.compile(r"transfer ke rekening pribadi", re.I),
+    re.compile(r"(kirim|foto|selfie)[^.]{0,30}\bktp\b", re.I),
+    re.compile(r"\b(kode otp|foto atm)\b", re.I),
+    re.compile(r"\b(slot terbatas|tanpa wawancara|langsung diterima|langsung kerja)\b", re.I),
+]
 
 
 def load_profile() -> dict:
-    return yaml.safe_load(PROFILE.read_text()) or {}
+    return core.load_profile()
 
 
 def norm(s: str) -> str:
-    return re.sub(r"[^a-z0-9+ ]", " ", (s or "").lower())
+    return core.norm(s)
 
 
-def score_job(job: dict, p: dict) -> tuple[float, str, bool]:
-    title = norm(job["title"])
-    body = norm((job["snippet"] or "") + " " + job["title"])
-    loc = norm(job["location"])
+def term_variants(term: str) -> list[str]:
+    t = (term or "").strip()
+    if not t:
+        return []
+    variants = [t, *TERM_ALIASES.get(t.lower(), ())]
+    # bentuk jamak sederhana untuk singkatan pendek: api -> apis
+    if len(t) >= 3 and " " not in t and not t.endswith("s"):
+        variants.append(t + "s")
+    return variants
+
+
+def term_in(term: str, text: str) -> bool:
+    """Cocokkan istilah + sinonimnya dengan batas kata."""
+    if not text:
+        return False
+    return any(core.phrase_in(v, text) for v in term_variants(term))
+
+
+def _canonical_term(term: str) -> str:
+    t = (term or "").strip().lower()
+    group = [t, *(a.lower() for a in TERM_ALIASES.get(t, ()))]
+    return sorted(group)[0]
+
+
+def dealbreaker_hit(title: str, profile: dict) -> str | None:
+    """Kata dealbreaker di JUDUL lowongan (batas kata + varian) → kata yang cocok, atau None."""
+    title = title or ""
+    for bad in profile.get("dealbreaker") or []:
+        if core.phrase_any_in(bad, title):
+            return str(bad)
+    return None
+
+
+def job_text(job: dict) -> str:
+    """Teks lowongan untuk matching skill: deskripsi lengkap diutamakan."""
+    parts = [job.get("title") or "", job.get("description") or "", job.get("snippet") or ""]
+    return " ".join(str(p) for p in parts if p)
+
+
+def scam_flags(text: str) -> list[str]:
+    """Daftar frasa red-flag scam/penipuan yang ditemukan di teks lowongan."""
+    t = text or ""
+    hits: list[str] = []
+    for pat in _SCAM_PATTERNS:
+        m = pat.search(t)
+        if m and m.group(0).lower() not in hits:
+            hits.append(m.group(0).lower())
+    return hits
+
+
+def _salary_min(profile: dict) -> int:
+    for key in ("salary_min_idr", "gaji_minimum"):
+        raw = profile.get(key)
+        if raw not in (None, ""):
+            try:
+                return max(0, int(float(raw)))
+            except (TypeError, ValueError):
+                return 0
+    return 0
+
+
+def _job_salary_range(job: dict) -> tuple[int, int] | None:
+    """Ambil rentang gaji dari field salary; kalau kosong, cari baris bergaji di deskripsi."""
+    rng = core.parse_salary_idr(job.get("salary") or "")
+    if rng is not None:
+        return rng
+    text = " ".join(str(job.get(k) or "") for k in ("description", "snippet"))
+    if not text:
+        return None
+    for line in re.split(r"[\n•;|]", text):
+        if re.search(r"\b(gaji|salary|upah|kompensasi|remunerasi)\b", line, re.I):
+            rng = core.parse_salary_idr(line[:160])
+            if rng is not None:
+                return rng
+    return None
+
+
+def _remote_ok(job: dict, body: str) -> bool:
+    for key in ("location", "title"):
+        if core.phrase_in("remote", job.get(key) or ""):
+            return True
+    if re.search(r"\b(not remote|no remote|onsite only|on-site only|tidak remote)\b", body):
+        return False
+    return bool(re.search(r"\b(fully remote|remote work|remote-first|work from home|wfh|"
+                          r"remote position|remote role)\b", body))
+
+
+def score_job(job: dict, p: dict, now: datetime | None = None) -> tuple[float, str, bool]:
+    title_raw = job.get("title") or ""
+    title = norm(title_raw)
+    body_text = job_text(job)
+    body = norm(body_text)
     reasons: list[str] = []
     score = 0.0
+    now = now or datetime.now(timezone.utc)
 
-    for bad in p.get("dealbreaker") or []:
-        if norm(bad) and norm(bad) in body:
-            return 0.0, f"dealbreaker: {bad}", True
+    bad = dealbreaker_hit(title_raw, p)
+    if bad:
+        return 0.0, f"dealbreaker: {bad}", True
+
+    min_salary = _salary_min(p)
+    if min_salary > 0:
+        rng = _job_salary_range(job)
+        if rng is not None and rng[1] < min_salary:
+            return 0.0, f"gaji di bawah minimum ({rng[1]:,} < {min_salary:,})", True
 
     roles = [r for r in (p.get("target_roles") or []) if r]
-    hit_roles = [r for r in roles if norm(r) in title]
+    hit_roles = [r for r in roles if core.phrase_in(r, title)]
     if hit_roles:
         score += 40
         reasons.append(f"role:{hit_roles[0]}")
-    elif any(w in title for w in ("analyst", "data", "business intelligence", "bi ",
-                                  "marketing", "content", "brand", "growth", "operations",
-                                  "product", "business development", "customer success",
-                                  "project", "automation")):
+    elif any(core.phrase_in(w, title) for w in _ADJACENT):
         score += 20
         reasons.append("role:adjacent")
 
     skills = [s for s in (p.get("skills") or []) if s]
-    hits = [s for s in skills if norm(s) in body]
-    if hits:
+    hit_groups: dict[str, str] = {}
+    for s in skills:
+        if term_in(s, body):
+            hit_groups.setdefault(_canonical_term(s), str(s))
+    if hit_groups:
+        hits = list(hit_groups.values())
         score += min(30, 6 * len(hits))
         reasons.append("skill:" + "+".join(hits[:4]))
 
-    locs = [l for l in (p.get("lokasi_diterima") or []) if l]
+    locs = [loc_ for loc_ in (p.get("lokasi_diterima") or []) if loc_]
     if not locs:
         score += 15
         reasons.append("lokasi:bebas")
-    elif any(norm(l) in loc for l in locs) or "remote" in body:
+    elif any(core.phrase_in(loc_, job.get("location") or "") for loc_ in locs) \
+            or _remote_ok(job, body):
         score += 15
-        reasons.append(f"lokasi:{job['location'][:20]}")
+        reasons.append(f"lokasi:{(job.get('location') or '')[:20]}")
     else:
-        reasons.append(f"lokasi:luar({job['location'][:16]})")
+        reasons.append(f"lokasi:luar({(job.get('location') or '')[:16]})")
 
-    posted = (job.get("posted") or "")[:10]
+    posted = str(job.get("posted") or "").strip()
     if posted:
         try:
-            d = datetime.fromisoformat(posted).replace(tzinfo=timezone.utc)
-            if datetime.now(timezone.utc) - d <= timedelta(days=14):
+            d = datetime.fromisoformat(posted.replace("Z", "+00:00"))
+            if d.tzinfo is None:
+                d = d.replace(tzinfo=timezone.utc)
+            age_days = (now.astimezone(timezone.utc).date() - d.astimezone(timezone.utc).date()).days
+            if 0 <= age_days <= 14:
                 score += 10
                 reasons.append("fresh")
         except ValueError:
             pass
 
     level = (p.get("level") or "").lower()
-    if level in ("junior", "mid") and re.search(r"\b(senior|lead|head|principal|manager)\b", title):
-        score -= 25
-        reasons.append("penalti:seniority")
+    if level in ("junior", "mid"):
+        t_check = re.sub(r"\b(lead\s+generation|head\s+office)\b", " ", title_raw, flags=re.I)
+        if re.search(r"\b(senior|sr|lead|head|principal|director|vp|vice president|"
+                     r"chief|svp|evp|avp|cmo|cto|ceo|cfo|coo|manager)\b", t_check, re.I):
+            score -= 25
+            reasons.append("penalti:seniority")
 
     # automation industri (PLC/instrumentasi) bukan bidang AI automation — turunkan
-    industrial = ("instrument", "plc", "maintenance", "mechanical", "electrical", "hvac", "cnc")
-    if any(w in title for w in industrial):
+    if any(core.phrase_in(w, title_raw) for w in _INDUSTRIAL):
         score -= 30
         reasons.append("penalti:industrial")
+
+    flags = scam_flags(body_text)
+    if flags:
+        score -= 15
+        reasons.append("flag:" + ",".join(flags[:3]))
 
     return max(0.0, min(100.0, score)), "; ".join(reasons), False
 
@@ -104,19 +254,24 @@ def score_job(job: dict, p: dict) -> tuple[float, str, bool]:
 def load_cvs(conn: sqlite3.Connection) -> list[dict]:
     """Ambil CV terindeks (kalau ada). Dipakai untuk memilih CV terbaik per lowongan."""
     try:
-        rows = conn.execute("SELECT cv_key,label,roles,skills FROM cvs").fetchall()
+        rows = conn.execute("SELECT cv_key,label,roles,skills FROM cvs ORDER BY cv_key").fetchall()
     except sqlite3.OperationalError:
         return []
     out = []
-    for key, label, roles, skills in rows:
-        out.append(
-            {
-                "key": key,
-                "label": label,
-                "roles": json.loads(roles or "[]"),
-                "skills": json.loads(skills or "[]"),
-            }
-        )
+    for r in rows:
+        try:
+            roles = json.loads(r["roles"] or "[]")
+            skills = json.loads(r["skills"] or "[]")
+        except (TypeError, ValueError):
+            roles, skills = [], []
+        if not isinstance(roles, list) or not isinstance(skills, list):
+            continue
+        out.append({
+            "key": r["cv_key"],
+            "label": r["label"],
+            "roles": [str(x) for x in roles if x],
+            "skills": [str(x) for x in skills if x],
+        })
     return out
 
 
@@ -124,18 +279,18 @@ def pick_cv(job: dict, cvs: list[dict]) -> tuple[str | None, str]:
     """Pilih CV dengan overlap tertinggi terhadap judul + deskripsi lowongan."""
     if not cvs:
         return None, ""
-    title = norm(job["title"])
-    body = norm((job["snippet"] or "") + " " + job["title"])
+    title = job.get("title") or ""
+    body = job_text(job)
     best, best_score, best_hits = None, -1, []
     for cv in cvs:
         s = 0
         hits: list[str] = []
         for r in cv["roles"]:
-            if norm(r) in title:
+            if term_in(r, title):
                 s += 10
                 hits.append(r)
         for sk in cv["skills"]:
-            if norm(sk) in body:
+            if term_in(sk, body):
                 s += 2
                 hits.append(sk)
         if s > best_score:
@@ -152,19 +307,12 @@ def main() -> int:
     args = ap.parse_args()
 
     p = load_profile()
-    conn = sqlite3.connect(DB)
-    conn.row_factory = sqlite3.Row
-    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    if "jobs" in tables:
-        cols = {r[1] for r in conn.execute("PRAGMA table_info(jobs)")}
-        if "cv_id" not in cols:
-            conn.execute("ALTER TABLE jobs ADD COLUMN cv_id TEXT")
-            conn.commit()
+    conn = core.connect()
     cvs = load_cvs(conn)
     if cvs:
         print(f"CV terindeks: {len(cvs)} → {', '.join(c['key'] for c in cvs)}")
 
-    where = "status IN ('new','scored')" if args.rescore else "status='new'"
+    where = "status IN ('new','scored','skipped')" if args.rescore else "status='new'"
     rows = conn.execute(f"SELECT * FROM jobs WHERE {where}").fetchall()
     if not rows:
         print("Tidak ada lowongan baru. Jalankan discover.py dulu.")
@@ -174,6 +322,13 @@ def main() -> int:
     for r in rows:
         s, reason, skip = score_job(dict(r), p)
         cv_key, cv_hits = pick_cv(dict(r), cvs)
+        # kalau sudah ada draft surat lamaran, jangan ganti CV (surat & CV harus sinkron)
+        has_draft = conn.execute(
+            "SELECT 1 FROM applications WHERE portal=? AND job_id=? AND result='draft' LIMIT 1",
+            (r["portal"], r["job_id"]),
+        ).fetchone()
+        if has_draft and r["cv_id"]:
+            cv_key = r["cv_id"]
         if cv_hits:
             reason = f"{reason}; cv:{cv_hits}"
         conn.execute(
@@ -190,13 +345,14 @@ def main() -> int:
     ).fetchall()
 
     skipped = conn.execute("SELECT COUNT(*) FROM jobs WHERE status='skipped'").fetchone()[0]
-    print(f"diskor: {scored} | skipped(dealbreaker): {skipped}")
+    print(f"diskor: {scored} | skipped(dealbreaker/gaji): {skipped}")
     print(f"\n=== TOP {len(top)} ===")
     for i, t in enumerate(top, 1):
         cvtag = f" | CV: {t['cv_id']}" if t["cv_id"] else ""
-        print(f"{i:2}. [{t['score']:.0f}] {t['title'][:48]} — {t['company'][:24]} ({t['location'][:18]}){cvtag}")
-        print(f"    {t['reason'][:110]}")
-        print(f"    {t['url']}")
+        print(f"{i:2}. [{t['score']:.0f}] {(t['title'] or '')[:48]} — {(t['company'] or '')[:24]} "
+              f"({(t['location'] or '')[:18]}){cvtag}")
+        print(f"    {(t['reason'] or '')[:110]}")
+        print(f"    {t['url'] or ''}")
     return 0
 
 

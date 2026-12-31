@@ -1,16 +1,32 @@
-BACA DULU — ringkasan 6 langkah
+BACA DULU — ringkasan 9 langkah
 
-1. Double-click setup.bat  (install kebutuhan, sekali saja)
-2. Edit profile.yaml        (nama, email, skill, posisi yang dicari)
-3. Edit screening.yaml      (gaji, universitas, perusahaan sekarang)
-4. Taruh file PDF CV kamu di folder cv\
-5. Double-click start-chrome.bat  → login JobStreet + LinkedIn di jendela Chrome itu
-6. Double-click jalan.bat
+1. Double-click setup.bat  (install kebutuhan, sekali saja; butuh Python 3.11+)
+2. Isi profile.yaml & screening.yaml — cara cepat: jalankan quickstart.py
+   (atau edit manual: nama, email, telepon, skill, posisi, gaji, universitas)
+3. Taruh file CV kamu di folder cv\ (PDF/DOCX/TXT, nama bebas)
+4. Jalankan: .venv\Scripts\python.exe cv_index.py --scan
+5. Jalankan: .venv\Scripts\python.exe preflight.py   → harus "preflight OK"
+6. Double-click start-chrome.bat  → login JobStreet + LinkedIn di Chrome itu
+7. Double-click jalan.bat
+8. Setelah jalan: lihat antrean LinkedIn (apply_linkedin.py --list / --approve JOB_ID)
+9. Opsional: report.py, tailor.py, followup.py, notify.py (Telegram), housekeeping.py
 
 Detail lengkap + cara atasi masalah ada di README.md (buka dengan Notepad).
 
 Penting:
 - Jendela Chrome dari start-chrome.bat harus tetap terbuka selama bot jalan.
+- Bot MENOLAK melamar selama masih ada placeholder (GANTI:, NAMA UNIVERSITASMU,
+  emailkamu@gmail.com, dll). quickstart.py membantu mengisinya + backup otomatis.
+- positive_fallback default false: pertanyaan yang tidak dikenal = STOP
+  (needs_review), tidak ditebak. Topik di blocked_topics (EEO/data pribadi,
+  SIM, sponsorship, dll) SELALU berhenti.
 - LinkedIn tidak dikirim otomatis: bot berhenti di halaman Review, kamu yang
-  putuskan lewat perintah --approve (lihat README.md bagian 8).
-- Mulai dengan batas harian kecil (daily_apply_limit di config.yaml).
+  putuskan lewat perintah --approve (lihat README.md bagian 9).
+- Batas harian (daily_apply_limit) berlaku untuk semua portal; mulai kecil
+  (15-20). Jeda request LinkedIn default 20 detik (linkedin_request_delay).
+- Lowongan yang gagal teknis bisa dicoba ulang: batch_apply.py --retry-failed.
+- Lihat ringkasan status/kuota/pertanyaan macet kapan saja: report.py
+- Portal tambahan opsional: dealls, kalibrr, karirhub, himalayas di config.yaml.
+- Cek keyword gap CV vs iklan: tailor.py --job portal:id
+- Pengingat follow-up: followup.py --days 7 [--lang en]
+- Jangan push profile.yaml/screening.yaml berisi data asli ke repo publik.

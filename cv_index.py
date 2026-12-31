@@ -2,7 +2,7 @@
 """Index CV (bisa banyak versi) → SQLite, lalu pilih CV terbaik per lowongan.
 
 Alur:
-    cv/*.pdf              (taruh 4 CV di sini)
+    cv/*.pdf              (taruh CV di sini)
     .venv/bin/python cv_index.py --scan      # extract teks + deteksi skill
     .venv/bin/python cv_index.py --list      # lihat hasil index
 
@@ -21,17 +21,17 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import sqlite3
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-import yaml
+import core
 
-HERE = Path(__file__).resolve().parent
-DB = HERE / "data" / "jobs.db"
-CV_DIR = HERE / "cv"
+HERE = core.HERE
+DB = core.DB
+CV_DIR = core.CV_DIR
 OVERRIDES = CV_DIR / "cvs.yaml"
+SCHEMA = core.SCHEMA
 
 SKILL_VOCAB = [
     "sql", "mysql", "postgresql", "bigquery", "python", "pandas", "numpy", "r studio",
@@ -55,38 +55,32 @@ ROLE_VOCAB = [
     "accounting", "human resources", "operations", "customer success", "sales",
 ]
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS cvs (
-    cv_key    TEXT PRIMARY KEY,     -- nama file
-    path      TEXT NOT NULL,
-    label     TEXT,
-    roles     TEXT,                 -- json list
-    skills    TEXT,                 -- json list
-    level     TEXT,
-    chars     INTEGER,
-    text      TEXT,
-    indexed_at TEXT
-);
-"""
-
 
 def extract_text(path: Path) -> str:
-    if path.suffix.lower() == ".pdf":
+    suffix = path.suffix.lower()
+    if suffix == ".pdf":
         import pymupdf  # type: ignore
 
         with pymupdf.open(path) as doc:
             return "\n".join(page.get_text() for page in doc)
-    if path.suffix.lower() in {".txt", ".md"}:
-        return path.read_text(errors="ignore")
-    if path.suffix.lower() == ".docx":
-        from docx import Document  # type: ignore
-
-        return "\n".join(p.text for p in Document(str(path)).paragraphs)
+    if suffix in {".txt", ".md"}:
+        return path.read_text(encoding="utf-8", errors="ignore")
+    if suffix == ".docx":
+        try:
+            from docx import Document  # type: ignore
+        except ImportError as exc:
+            raise RuntimeError("python-docx belum terpasang (pip install python-docx)") from exc
+        doc = Document(str(path))
+        parts = [p.text for p in doc.paragraphs]
+        for table in doc.tables:
+            for row in table.rows:
+                parts.append(" ".join(cell.text for cell in row.cells))
+        return "\n".join(parts)
     return ""
 
 
 def detect(text: str, vocab: list[str]) -> list[str]:
-    low = re.sub(r"\s+", " ", text.lower())
+    low = re.sub(r"\s+", " ", (text or "").lower())
     return [v for v in vocab if re.search(rf"(?<![a-z]){re.escape(v)}(?![a-z])", low)]
 
 
@@ -96,6 +90,14 @@ def guess_label(roles: list[str], filename: str) -> str:
     return filename.rsplit(".", 1)[0].replace("-", " ").replace("_", " ").title()
 
 
+def _as_list(val) -> list[str]:
+    if isinstance(val, str):
+        return [val] if val.strip() else []
+    if isinstance(val, (list, tuple)):
+        return [str(v) for v in val if str(v).strip()]
+    return []
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--scan", action="store_true")
@@ -103,16 +105,7 @@ def main() -> int:
     args = ap.parse_args()
 
     CV_DIR.mkdir(exist_ok=True)
-    DB.parent.mkdir(exist_ok=True)
-    conn = sqlite3.connect(DB)
-    conn.executescript(SCHEMA)
-    # tambahkan kolom cv_id ke jobs kalau tabelnya sudah ada tapi kolomnya belum
-    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    if "jobs" in tables:
-        cols = {r[1] for r in conn.execute("PRAGMA table_info(jobs)")}
-        if "cv_id" not in cols:
-            conn.execute("ALTER TABLE jobs ADD COLUMN cv_id TEXT")
-            conn.commit()
+    conn = core.connect()
 
     if args.list:
         rows = conn.execute(
@@ -121,19 +114,22 @@ def main() -> int:
         if not rows:
             print("Belum ada CV terindeks. Taruh PDF di cv/ lalu jalankan --scan")
             return 0
-        for key, label, roles, skills, chars in rows:
-            print(f"- {key}  [{label}]  {chars} chars")
-            print(f"    roles : {', '.join(json.loads(roles or '[]'))}")
-            print(f"    skills: {', '.join(json.loads(skills or '[]'))}")
+        for r in rows:
+            try:
+                roles = json.loads(r["roles"] or "[]")
+                skills = json.loads(r["skills"] or "[]")
+            except ValueError:
+                roles, skills = [], []
+            print(f"- {r['cv_key']}  [{r['label']}]  {r['chars']} chars")
+            print(f"    roles : {', '.join(roles)}")
+            print(f"    skills: {', '.join(skills)}")
         return 0
 
     if not args.scan:
         ap.print_help()
         return 1
 
-    overrides = {}
-    if OVERRIDES.exists():
-        overrides = yaml.safe_load(OVERRIDES.read_text()) or {}
+    overrides = core.load_yaml(OVERRIDES) if OVERRIDES.exists() else {}
 
     files = sorted(p for p in CV_DIR.iterdir() if p.suffix.lower() in {".pdf", ".docx", ".txt", ".md"})
     if not files:
@@ -146,13 +142,13 @@ def main() -> int:
         except Exception as exc:  # noqa: BLE001
             print(f"  ! gagal baca {f.name}: {exc}", file=sys.stderr)
             continue
-        text = text.strip()
+        text = (text or "").strip()
         if len(text) < 200:
             print(f"  ! {f.name}: teks terlalu pendek ({len(text)} char) — mungkin scan gambar, butuh OCR")
             continue
-        ov = overrides.get(f.name) or {}
-        roles = ov.get("roles") or detect(text, ROLE_VOCAB)
-        skills = ov.get("skills") or detect(text, SKILL_VOCAB)
+        ov = overrides.get(f.name) if isinstance(overrides.get(f.name), dict) else {}
+        roles = _as_list(ov.get("roles")) or detect(text, ROLE_VOCAB)
+        skills = _as_list(ov.get("skills")) or detect(text, SKILL_VOCAB)
         conn.execute(
             "INSERT INTO cvs (cv_key,path,label,roles,skills,level,chars,text,indexed_at)"
             " VALUES (?,?,?,?,?,?,?,?,?)"

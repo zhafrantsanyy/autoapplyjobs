@@ -1,15 +1,20 @@
 # AutoApply — konfigurasi
 # Fokus: JobStreet + LinkedIn.
-# - linkedin  : dipanen lewat guest API (requests), tidak butuh login
-# - jobstreet : dipanen lewat Chromium (jobstreet_browser.py) karena Cloudflare;
-#               butuh JOBSTREET_PROXY berisi IP residensial/mobile
+# - linkedin  : dipanen lewat guest API (requests), tanpa login.
+#               Jeda request diatur `linkedin_request_delay` (default 20 dtk) karena
+#               guest API gampang kena 429 kalau dipanggil cepat.
+# - dealls    : API JSON publik Dealls (tanpa login); lamaran tetap manual.
+# - kalibrr   : API JSON publik Kalibrr (tanpa login); lamaran tetap manual.
+# - jobstreet : dipanen lewat Chrome user (jobstreet_cdp.py) karena Cloudflare;
+#               butuh Chrome bot dari start-chrome.bat (port debug 9222).
 portals:
   - linkedin
+  # - dealls    # aktifkan kalau mau lowongan Dealls ikut dicari (lihat manual_list.py)
+  # - kalibrr   # aktifkan kalau mau lowongan Kalibrr ikut dicari
+  # - karirhub  # agregator lowongan Kemnaker (link ke Glints dll)
+  # - himalayas # lowongan remote global (bahasa Inggris)
 
-browser_portals:
-  - jobstreet
-
-# Kriteria pencarian — sesuai 4 CV (AI automation, AI engineer, SEO, marketing)
+# Kriteria pencarian — sesuaikan dengan CV kamu
 keywords:
   - "AI automation"
   - "AI engineer"
@@ -54,10 +59,11 @@ location: "Indonesia"        # linkedin: param location
 max_pages: 1
 max_pages_linkedin: 1        # guest API gampang 429, jangan agresif
 jobstreet_pages: 1
+linkedin_request_delay: 20   # detik antar request LinkedIn (discover & enrich)
 
 # Filter awal (dipakai scoring, bukan pembuangan final)
 must_include_title: []
-exclude_title:               # dibuang saat discovery
+exclude_title:               # dibuang saat discovery (batas kata, bukan substring)
   - intern
   - magang
   - freelance
@@ -65,5 +71,6 @@ exclude_title:               # dibuang saat discovery
   - part-time
   - fresh graduate
 
-# Batas lamaran otomatis per 24 jam (proteksi akun)
-daily_apply_limit: 50
+# Batas lamaran otomatis per 24 jam (proteksi akun; dihitung semua portal).
+# Mulai kecil (15-20). 0 = tidak boleh melamar sama sekali.
+daily_apply_limit: 20

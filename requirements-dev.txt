@@ -1,0 +1,3 @@
+# AutoApply — dependensi development (tes & lint)
+pytest>=8.0
+ruff>=0.6

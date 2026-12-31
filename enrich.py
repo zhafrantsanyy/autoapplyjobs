@@ -11,18 +11,21 @@ from __future__ import annotations
 
 import argparse
 import html
+import random
 import re
-import sqlite3
 import sys
 import time
 
 import requests
 
-DB = "data/jobs.db"
+import core
+
+DB = core.DB
 UA = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 )
+DESC_LIMIT = 8000
 
 
 def strip_html(raw: str) -> str:
@@ -32,18 +35,29 @@ def strip_html(raw: str) -> str:
     return re.sub(r"[ \t]+", " ", html.unescape(raw)).strip()
 
 
-def fetch(portal: str, job_id: str) -> str:
+def fetch(portal: str, job_id: str, max_attempts: int = 3) -> str:
+    """Ambil deskripsi; '' bila gagal setelah retry terbatas (tidak crash)."""
     if portal != "linkedin":
         return ""
     url = f"https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/{job_id}"
-    for attempt in range(3):
-        r = requests.get(url, headers={"User-Agent": UA}, timeout=25)
+    for attempt in range(1, max_attempts + 1):
+        try:
+            r = requests.get(url, headers={"User-Agent": UA}, timeout=25)
+        except requests.RequestException as exc:
+            print(f"    ! jaringan: {str(exc)[:60]}", file=sys.stderr)
+            if attempt < max_attempts:
+                time.sleep(random.uniform(2, 5) * attempt)
+            continue
         if r.status_code == 200:
-            return strip_html(r.text)[:4000]
+            return strip_html(r.text)[:DESC_LIMIT]
         if r.status_code in (429, 999):
-            wait = 15 * (attempt + 1)
-            print(f"    ~ {r.status_code}, tunggu {wait}s", file=sys.stderr)
-            time.sleep(wait)
+            wait = random.uniform(40, 70) if r.status_code == 429 else 15 * attempt
+            print(f"    ~ {r.status_code}, tunggu {wait:.0f}s ({attempt}/{max_attempts})", file=sys.stderr)
+            if attempt < max_attempts:
+                time.sleep(wait)
+            continue
+        if r.status_code >= 500 and attempt < max_attempts:
+            time.sleep(random.uniform(2, 5) * attempt)
             continue
         print(f"    ! HTTP {r.status_code}", file=sys.stderr)
         return ""
@@ -56,33 +70,41 @@ def main() -> int:
     ap.add_argument("--limit", type=int, default=40)
     args = ap.parse_args()
 
-    conn = sqlite3.connect(DB)
-    cols = {r[1] for r in conn.execute("PRAGMA table_info(jobs)")}
-    if "description" not in cols:
-        conn.execute("ALTER TABLE jobs ADD COLUMN description TEXT")
-        conn.commit()
+    cfg = core.load_config()
+    delay = float(cfg.get("linkedin_request_delay", 20))
+    conn = core.connect()
 
     rows = conn.execute(
-        "SELECT job_id,title FROM jobs WHERE portal=? AND (description IS NULL OR description='')"
-        " ORDER BY score DESC LIMIT ?",
+        "SELECT job_id,title FROM jobs WHERE portal=?"
+        " AND (description IS NULL OR description='')"
+        " AND status IN ('new','scored') AND COALESCE(detail_tries,0) < 3"
+        " ORDER BY CASE WHEN score IS NULL THEN 0 ELSE 1 END, score DESC LIMIT ?",
         (args.portal, args.limit),
     ).fetchall()
     print(f"{len(rows)} lowongan {args.portal} perlu di-enrich")
+    if rows and delay > 0:
+        print(f"jeda antar request: {delay:.0f}s (linkedin_request_delay di config.yaml)")
 
     ok = 0
-    for job_id, title in rows:
-        desc = fetch(args.portal, job_id)
+    for idx, row in enumerate(rows):
+        desc = fetch(args.portal, row["job_id"])
         if not desc:
-            continue
-        conn.execute(
-            "UPDATE jobs SET description=?, snippet=CASE WHEN snippet IS NULL OR snippet='' "
-            "THEN ? ELSE snippet END WHERE portal=? AND job_id=?",
-            (desc, desc[:400], args.portal, job_id),
-        )
-        conn.commit()
-        ok += 1
-        print(f"  + {title[:50]} ({len(desc)} char)")
-        time.sleep(2.5)
+            conn.execute(
+                "UPDATE jobs SET detail_tries=COALESCE(detail_tries,0)+1 WHERE portal=? AND job_id=?",
+                (args.portal, row["job_id"]),
+            )
+            conn.commit()
+        else:
+            conn.execute(
+                "UPDATE jobs SET description=?, snippet=CASE WHEN snippet IS NULL OR snippet='' "
+                "THEN ? ELSE snippet END WHERE portal=? AND job_id=?",
+                (desc, desc[:400], args.portal, row["job_id"]),
+            )
+            conn.commit()
+            ok += 1
+            print(f"  + {(row['title'] or '')[:50]} ({len(desc)} char)")
+        if delay > 0 and idx + 1 < len(rows):
+            time.sleep(delay + random.uniform(0, 3))
 
     print(f"\n{ok}/{len(rows)} ter-enrich")
     return 0

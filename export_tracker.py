@@ -2,64 +2,36 @@
 """Ekspor semua lamaran dari data/jobs.db ke tracker .xlsx."""
 from __future__ import annotations
 
-import sqlite3
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
+import os
 
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
-from openpyxl.utils import get_column_letter
 
-DB = Path(__file__).resolve().parent / "data" / "jobs.db"
-OUT = Path(__file__).resolve().parent / "out" / "job-application-tracker.xlsx"
+import core
+import tracker
 
-WIB = timezone(timedelta(hours=7))
-
-TAMPIL = {
-    "submitted": "Terkirim",
-    "external_site": "Perlu apply manual (situs employer)",
-    "failed": "Gagal (formulir tidak bisa diisi)",
-    "submit_button_not_found": "Gagal (tombol submit tidak ketemu)",
-}
-
-
-def wkt(iso: str | None) -> str:
-    if not iso:
-        return ""
-    try:
-        dt = datetime.fromisoformat(iso.replace("Z", "+00:00"))
-    except ValueError:
-        return iso
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(WIB).strftime("%Y-%m-%d %H:%M")
+HERE = core.HERE
+DB = core.DB
+OUT = core.OUT / "job-application-tracker.xlsx"
 
 
 def main() -> None:
-    conn = sqlite3.connect(DB, timeout=30)
-    rows = conn.execute(
-        "SELECT a.portal, a.job_id, a.applied_at, a.cv_path, a.result, j.title, j.company,"
-        "       j.location, j.url, j.score, j.salary"
-        " FROM applications a LEFT JOIN jobs j"
-        "   ON j.portal = a.portal AND j.job_id = a.job_id"
-        " WHERE a.result IN ('submitted','external_site','failed','submit_button_not_found')"
-        " ORDER BY a.applied_at DESC, j.score DESC"
-    ).fetchall()
+    conn = core.connect()
+    rows = tracker.fetch_rows(conn)
 
     wb = Workbook()
     ws = wb.active
     ws.title = "Applications"
 
-    headers = [
-        "No", "Tanggal (WIB)", "Portal", "Perusahaan", "Posisi", "Lokasi",
-        "Skor", "CV", "Status", "Tahap", "Link", "Catatan",
-    ]
-    ws.append(headers)
+    ws.append(tracker.HEADERS)
 
-    for i, (portal, job_id, at, cv, result, title, company, loc, url, score, salary) in enumerate(rows, 1):
+    for i, (portal, job_id, at, cv, result, title, company, loc, url, score) in enumerate(rows, 1):
         ws.append([
-            i, wkt(at), portal, company or "", title or "", loc or "",
-            score, cv or "", TAMPIL.get(result, result), "Terkirim", url or "", "",
+            i, tracker.wkt(at), tracker.safe_text(portal), tracker.safe_text(company),
+            tracker.safe_text(title), tracker.safe_text(loc), score, tracker.safe_text(cv),
+            tracker.safe_text(tracker.TAMPIL.get(result, result)),
+            tracker.safe_text(tracker.TAHAP.get(result, "-")),
+            tracker.safe_url(url), "",
         ])
 
     # styling
@@ -89,10 +61,7 @@ def main() -> None:
     # tab ringkasan
     rs = wb.create_sheet("Ringkasan")
     rs.append(["Status", "Jumlah"])
-    hitung: dict[str, int] = {}
-    for r in rows:
-        k = TAMPIL.get(r[4], r[4])
-        hitung[k] = hitung.get(k, 0) + 1
+    hitung = tracker.summary_counts(rows)
     for k, v in sorted(hitung.items(), key=lambda x: -x[1]):
         rs.append([k, v])
     rs.append(["TOTAL", len(rows)])
@@ -101,10 +70,10 @@ def main() -> None:
     rs.append(["Per Portal & Status", ""])
     per: dict[tuple[str, str], int] = {}
     for r in rows:
-        k = (r[0], TAMPIL.get(r[4], r[4]))
+        k = (r[0], tracker.TAMPIL.get(r[4], r[4]))
         per[k] = per.get(k, 0) + 1
     for (p, s), v in sorted(per.items()):
-        rs.append([f"{p} — {s}", v])
+        rs.append([tracker.safe_text(f"{p} — {s}"), v])
 
     rs.append([])
     rs.append(["Per CV (status Terkirim)", ""])
@@ -113,7 +82,7 @@ def main() -> None:
         if r[4] == "submitted":
             per_cv[r[3] or "?"] = per_cv.get(r[3] or "?", 0) + 1
     for k, v in sorted(per_cv.items(), key=lambda x: -x[1]):
-        rs.append([k, v])
+        rs.append([tracker.safe_text(k), v])
 
     for c in rs[1]:
         c.font = Font(bold=True)
@@ -121,7 +90,10 @@ def main() -> None:
     rs.column_dimensions["B"].width = 10
 
     OUT.parent.mkdir(parents=True, exist_ok=True)
-    wb.save(OUT)
+    tmp = OUT.with_name(OUT.name + ".tmp")
+    wb.save(tmp)
+    os.replace(tmp, OUT)
+    core.harden_file(OUT)
     print(f"{OUT} | baris: {len(rows)}")
     print(sorted(hitung.items(), key=lambda x: -x[1]))
 

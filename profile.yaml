@@ -1,6 +1,8 @@
 # ============================================================
 #  PROFIL PELAMAR — WAJIB DIISI SEBELUM JALAN
 #  Semua nilai di bawah contoh. Ganti dengan data asli kamu.
+#  Cek dengan: .venv\Scripts\python.exe preflight.py
+#  Bot menolak melamar selama masih ada nilai contoh/placeholder.
 # ============================================================
 
 nama: "Nama Lengkap Kamu"
@@ -46,7 +48,8 @@ lokasi_diterima:
   - remote
   - indonesia
 
-gaji_minimum: 0
+gaji_minimum: 0              # lowongan bergaji JELAS di bawah ini dilewati (0 = tanpa filter)
+cover_letter_language: "id"  # id | en
 
 # Kata di judul lowongan yang bikin lowongan langsung dilewati
 dealbreaker:

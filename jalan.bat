@@ -1,11 +1,13 @@
 @echo off
 rem ============================================================
-rem  JALURKAN SEMUA: cari lowongan -> nilai -> surat -> lamar
+rem  JALANKAN SEMUA: cari lowongan -> nilai -> detail -> surat -> lamar
 rem  Butuh: Chrome (start-chrome.bat) sudah jalan & sudah login.
 rem ============================================================
+setlocal
 cd /d "%~dp0"
 chcp 65001 >nul
-set PY=.venv\Scripts\python.exe
+set "PY=.venv\Scripts\python.exe"
+set STEP=
 
 if not exist "%PY%" (
   echo .venv belum ada. Jalankan setup.bat dulu.
@@ -13,43 +15,93 @@ if not exist "%PY%" (
   exit /b 1
 )
 
-echo === 1. Cari lowongan JobStreet (2 halaman keyword) ===
-%PY% jobstreet_cdp.py --pages 2
+echo === 1. Cari lowongan JobStreet ===
+set STEP=1-jobstreet_cdp
+"%PY%" jobstreet_cdp.py --pages 2
+if errorlevel 1 goto :gagal
 
 echo.
-echo === 2. Ambil deskripsi lowongan (skor lebih akurat) ===
-%PY% jobstreet_detail.py --limit 60
+echo === 2. Cari lowongan LinkedIn ===
+set STEP=2-discover-linkedin
+"%PY%" discover.py -p linkedin
+if errorlevel 1 goto :gagal
 
 echo.
-echo === 3. Cari lowongan LinkedIn ===
-%PY% discover.py -p linkedin
-%PY% enrich.py
+echo === 3. Ambil deskripsi lowongan LinkedIn ===
+set STEP=3-enrich-linkedin
+"%PY%" enrich.py
+if errorlevel 1 goto :gagal
 
 echo.
-echo === 4. Nilai & pilih CV terbaik per lowongan ===
-%PY% score.py --rescore --top 5
+echo === 4. Nilai awal & pilih CV terbaik ===
+set STEP=4-score-awal
+"%PY%" score.py --rescore --top 10
+if errorlevel 1 goto :gagal
 
 echo.
-echo === 5. Buat surat lamaran ===
-%PY% coverletter.py --top 80
+echo === 5. Ambil deskripsi lowongan JobStreet (skor lebih akurat) ===
+set STEP=5-jobstreet_detail
+"%PY%" jobstreet_detail.py --limit 60
+if errorlevel 1 goto :gagal
 
 echo.
-echo === 6. Lamar otomatis di JobStreet (maks sesuai kuota harian) ===
-%PY% batch_apply.py --min-score 45 --min-gap 90 --max-gap 240
+echo === 6. Nilai ulang dengan deskripsi lengkap ===
+set STEP=6-score-rescore
+"%PY%" score.py --rescore --top 10
+if errorlevel 1 goto :gagal
 
 echo.
-echo === 7. Periksa lowongan LinkedIn yang bisa Easy Apply ===
-%PY% apply_linkedin.py --probe 15 --min-score 45
+echo === 7. Buat surat lamaran ===
+set STEP=7-coverletter
+"%PY%" coverletter.py --top 80
+if errorlevel 1 goto :gagal
 
 echo.
-echo === 8. Siapkan Easy Apply sampai halaman Review (belum dikirim) ===
-%PY% apply_linkedin.py --queue 3 --min-score 45
+echo === 8. Lamar otomatis di JobStreet (maks sesuai kuota harian) ===
+set STEP=8-batch_apply
+"%PY%" batch_apply.py --min-score 45 --min-gap 90 --max-gap 240
+if errorlevel 1 goto :gagal
 
 echo.
-echo === 9. Lihat yang menunggu persetujuan kamu ===
-%PY% apply_linkedin.py --list
+echo === 9. Periksa lowongan LinkedIn yang bisa Easy Apply ===
+set STEP=9-linkedin_probe
+"%PY%" apply_linkedin.py --probe 15 --min-score 45
+if errorlevel 1 goto :gagal
 
+echo.
+echo === 10. Siapkan Easy Apply sampai halaman Review (belum dikirim) ===
+set STEP=10-linkedin_queue
+"%PY%" apply_linkedin.py --queue 3 --min-score 45
+if errorlevel 1 goto :gagal
+
+echo.
+echo === 11. Lihat yang menunggu persetujuan kamu ===
+set STEP=11-linkedin_list
+"%PY%" apply_linkedin.py --list
+if errorlevel 1 goto :gagal
+
+echo.
+echo === 12. Notifikasi ringkasan (opsional; tanpa env Telegram hanya cetak) ===
+set STEP=12-notify
+"%PY%" notify.py
+if errorlevel 1 goto :gagal
+
+goto :selesai
+
+:gagal
+echo.
+echo ============================================================
+echo  PIPELINE BERHENTI di langkah %STEP%.
+echo  Perbaiki penyebabnya (lihat pesan di atas / README bagian 13)
+echo  lalu jalankan ulang jalan.bat — data yang sudah tersimpan aman.
+echo ============================================================
+pause
+exit /b 1
+
+:selesai
 echo.
 echo Selesai. Untuk mengirim LinkedIn setelah Review:
 echo    .venv\Scripts\python.exe apply_linkedin.py --approve JOB_ID
+echo Cek konfigurasi kapan saja:
+echo    .venv\Scripts\python.exe preflight.py --check-db
 pause

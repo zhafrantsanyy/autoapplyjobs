@@ -19,7 +19,7 @@ server, tidak butuh langganan apa pun.
 | Python 3.11+ | https://www.python.org/downloads/ — centang **"Add python.exe to PATH"** saat install |
 | Akun JobStreet | Akun yang sudah pernah melamar minimal 1x (supaya profil & CV tersimpan) |
 | Akun LinkedIn | Akun normal, sudah login di Chrome |
-| File CV (PDF) | 1 sampai 4 versi, misal: CV data, CV marketing, CV engineer |
+| File CV | .pdf / .docx / .txt / .md, jumlah & nama bebas |
 
 > Catatan: **tidak perlu** `playwright install`. Bot menumpang Chrome yang kamu
 > buka sendiri lewat port debug (lihat langkah 4).
@@ -39,14 +39,19 @@ autoapply/
 ├─ setup.bat            ← install kebutuhan (sekali saja)
 ├─ start-chrome.bat     ← buka Chrome untuk bot
 ├─ jalan.bat            ← jalankan seluruh pipeline
+├─ preflight.py         ← cek konfigurasi sebelum melamar
+├─ core.py              ← modul bersama: DB, migrasi, kuota, util, validasi
+├─ tracker.py           ← helper laporan (Excel & Google Sheets)
 ├─ profile.yaml         ← EDIT: profil & skill kamu
 ├─ screening.yaml       ← EDIT: jawaban pertanyaan screening
-├─ config.yaml          ← pengaturan pencarian & batas harian
+├─ config.yaml          ← pengaturan pencarian, batas harian, jeda LinkedIn
+├─ requirements.txt     ← daftar library
 ├─ cv/                  ← TARUH file PDF CV kamu di sini
 ├─ out/                 ← hasil: surat lamaran, screenshot bukti
 ├─ data/jobs.db         ← database lowongan (dibuat otomatis)
 ├─ cv_index.py          ← baca CV jadi data
-├─ discover.py          ← cari lowongan LinkedIn
+├─ discover.py          ← cari lowongan LinkedIn (guest API)
+├─ enrich.py            ← ambil deskripsi lowongan LinkedIn
 ├─ jobstreet_cdp.py     ← cari lowongan JobStreet
 ├─ jobstreet_detail.py  ← ambil deskripsi lowongan JobStreet
 ├─ score.py             ← nilai lowongan & pilih CV terbaik
@@ -54,7 +59,18 @@ autoapply/
 ├─ batch_apply.py       ← lamar otomatis di JobStreet
 ├─ apply_linkedin.py    ← lamar LinkedIn (Easy Apply, dengan approval)
 ├─ manual_list.py       ← daftar lowongan yang harus dilamar manual
-└─ export_tracker.py    ← ekspor ke Excel (.xlsx)
+├─ export_tracker.py    ← ekspor ke Excel (.xlsx)
+├─ google_tracker.py    ← (opsional) ekspor ke Google Sheets
+├─ google_auth.py       ← (opsional) otorisasi Google Sheets
+├─ report.py            ← ringkasan status pipeline, kuota, pertanyaan macet
+├─ jobstreet_apply.py   ← apply JobStreet 1 lowongan (prepare/submit manual)
+├─ quickstart.py        ← wizard isi profile.yaml & screening.yaml
+├─ tailor.py            ← laporan keyword gap iklan vs CV (saran saja)
+├─ followup.py          ← pengingat follow-up lamaran + template
+├─ notify.py            ← (opsional) ringkasan harian ke Telegram
+├─ housekeeping.py      ← (opsional) arsip lowongan basi & prune screenshot
+├─ requirements-dev.txt / pyproject.toml / .github/ ← dev, lint, CI
+└─ tests/               ← test suite (pytest)
 ```
 
 ---
@@ -63,11 +79,14 @@ autoapply/
 
 Double-click **`setup.bat`**. Dia akan:
 
+- memeriksa Python 3.11+
 - membuat virtualenv `.venv`
-- meng-install `playwright`, `requests`, `pyyaml`, `pymupdf`, `openpyxl`
+- meng-install library dari `requirements.txt` (playwright, requests, pyyaml,
+  pymupdf, openpyxl, python-docx, google-auth*, google-api-python-client)
 - membuat folder `data/` dan `out/`
 
-Kalau berhasil, di akhir muncul `semua library OK`.
+Kalau berhasil, di akhir muncul `semua library OK`. Kalau gagal, script berhenti
+dan memberi tahu penyebabnya.
 
 ---
 
@@ -75,6 +94,7 @@ Kalau berhasil, di akhir muncul `semua library OK`.
 
 Double-click **`start-chrome.bat`**. Akan terbuka jendela Chrome baru dengan
 profil terpisah (`C:\Users\KAMU\chrome-jobapply`) dan port debug 9222.
+Script menunggu sampai `http://127.0.0.1:9222` aktif.
 
 Di jendela Chrome itu:
 
@@ -87,9 +107,7 @@ Di jendela Chrome itu:
 - Jendela Chrome ini harus tetap terbuka selama bot jalan.
 - Jangan logout. Login sekali, bot pakai sesi itu terus.
 - Jangan pakai Chrome biasa untuk login — bot pakai profil `chrome-jobapply`.
-
-Cek cepat bahwa port debug hidup: buka `http://127.0.0.1:9222/json/version`
-di Chrome mana pun. Kalau muncul JSON berisi `Browser: Chrome/...`, berarti siap.
+- Port debug 9222 hanya terbuka di localhost. Jangan pernah di-expose ke internet.
 
 ---
 
@@ -118,13 +136,18 @@ lokasi_diterima:       # kota yang kamu mau
   - jakarta
   - remote
 
-dealbreaker:           # kata di judul lowongan → langsung dilewati
+dealbreaker:           # kata di JUDUL lowongan → langsung dilewati
   - "intern"
   - "magang"
 ```
 
-Bagian `dealbreaker` sangat penting: tambahkan kata yang membuat kamu tidak mau
-melamar (misal `"mandarin"`, `"sales"`, `"admin"`).
+Opsional: `salary_min_idr` (atau `gaji_minimum`) untuk melewati lowongan yang
+gajinya jelas di bawah minimum (yang gajinya tidak diketahui tetap lolos),
+`cover_letter_language: id|en` untuk bahasa surat lamaran, dan `quickstart.py`
+bisa mengisi placeholder di profil + screening secara interaktif.
+
+Pencocokan memakai **batas kata**: `intern` tidak akan membuang lowongan
+"International Marketing", dan `5+ years` tidak cocok dengan "15+ years".
 
 ---
 
@@ -137,7 +160,7 @@ Ini aturan untuk menjawab pertanyaan yang muncul saat melamar
 
 | Baris | Ganti jadi |
 |---|---|
-| `expected_salary_text` | ekspektasi gaji, mis. `"Rp 8 million"` |
+| `expected_salary_text` | ekspektasi gaji, mis. `"Rp 10 million"` |
 | `years_experience_text` | pengalaman kerja, mis. `"2 years"` |
 | `qualification_text` | pendidikan terakhir, mis. `"Bachelor Degree (S1)"` |
 | `value: "10000000"` (beberapa baris) | angka gaji yang kamu mau (dalam rupiah penuh) |
@@ -145,37 +168,43 @@ Ini aturan untuk menjawab pertanyaan yang muncul saat melamar
 | `current company` → `value:` | nama perusahaan kamu sekarang |
 | `current title` → `value:` | jabatan kamu sekarang |
 | `current location` → `value:` | kota kamu |
+| `GANTI: headline LinkedIn...`, `GANTI: ringkasan profil...`, `GANTI: satu kalimat...` | headline, ringkasan, pengalaman singkat (atau pakai `quickstart.py`) |
+| `https://.../USERNAME`, `https://example.com` | URL LinkedIn/GitHub/portfolio (boleh `N/A`) |
 
 **Cara kerja aturannya:**
+
 - Setiap `match` adalah pola (regex, case-insensitive) yang dicocokkan ke teks
   pertanyaan. Kalau cocok → dijawab sesuai `value`.
+- `rules` dicoba berurutan; aturan pertama yang cocok menang.
 - Pertanyaan yang **tidak cocok** aturan mana pun → bot **berhenti** dan
-  meninggalkan lowongan itu di status *needs_review*. Bot tidak mengarang jawaban.
-- `positive_fallback: true` → pertanyaan bentuk Ya/Tidak yang tidak dikenal
-  otomatis dijawab **"Ya"**. Ini menguntungkan (lebih banyak lamaran lolos), tapi
-  artinya bot bisa mengklaim pengalaman yang belum tentu kamu punya.
-  Kalau tidak nyaman, ubah menjadi `false`.
+  meninggalkan lowongan itu di status `needs_review`. Bot tidak mengarang jawaban.
+- `blocked_topics` adalah daftar **regex** topik yang **SELALU** dihentikan
+  (tidak pernah di-fallback), mis. pertanyaan EEO/data pribadi (agama, gender,
+  tanggal lahir, disabilitas, KTP/NPWP, sponsorship visa), SIM, gaji yang
+  dipotong. Tambah pola lain di sini kalau perlu.
+- `positive_fallback` sekarang default **`false`**. Kalau diubah `true`,
+  pertanyaan Ya/Tidak yang tidak dikenal akan dijawab "Ya" — ini bisa
+  mengklaim pengalaman yang belum tentu kamu punya. Biarkan `false` kalau ragu.
+  Pertanyaan di `blocked_topics` tetap berhenti walau `positive_fallback: true`.
 
 **Tips:** tambahkan aturan sendiri saat bot berhenti di pertanyaan yang sering
 muncul. Formatnya:
 
 ```yaml
+rules:
   - match: "pertanyaan|pola regex"
     value: "Jawaban"
 ```
+
+Lihat pertanyaan yang pernah muncul & jawabannya di `out/questions.jsonl`
+(mencatat waktu, job id, pertanyaan, jawaban, status answered/blocked/unresolved/fallback/error).
 
 ---
 
 ## 7. Taruh CV
 
-Copy file PDF CV kamu ke folder `cv/`. Boleh 1–4 file, nama bebas, misal:
-
-```
-cv/cv-marketing.pdf
-cv/cv-data-analyst.pdf
-```
-
-Lalu jalankan sekali (buka PowerShell di folder autoapply):
+Copy file CV kamu ke folder `cv/`. Nama **bebas** (misal `cv-marketing.pdf`,
+`cv-data-analyst.pdf`, `.docx` juga didukung). Lalu jalankan sekali:
 
 ```powershell
 .venv\Scripts\python.exe cv_index.py --scan
@@ -192,23 +221,58 @@ Kalau label/skill hasil deteksi kurang pas, buat file `cv/cvs.yaml`:
   level: junior
 ```
 
+Bot mencocokkan nama CV di halaman lamaran dari data index ini (tidak ada lagi
+nama file yang di-hardcode).
+
 ---
 
-## 8. Jalankan
+## 8. Cek konfigurasi dulu (preflight)
+
+```powershell
+.venv\Scripts\python.exe preflight.py
+.venv\Scripts\python.exe preflight.py --check-db
+```
+
+Bot **menolak melamar** selama masih ada nilai contoh/placeholder (`GANTI:`,
+`NAMA UNIVERSITASMU`, `NAMA PERUSAHAAN SEKARANG`, `emailkamu@gmail.com`, dst),
+regex tidak valid, atau nilai config aneh. Perbaiki sesuai pesan yang muncul.
+Kalau memang mau memaksa jalan dengan placeholder, set environment variable
+`AUTOAPPLY_ALLOW_PLACEHOLDERS=1` (tidak disarankan untuk lamaran sungguhan).
+Env ini HANYA melewati masalah placeholder; regex rusak/angka negatif/portal
+tidak dikenal tetap menggagalkan preflight. `quickstart.py` bisa mengisi
+placeholder secara interaktif (dengan backup otomatis).
+
+---
+
+## 9. Jalankan
 
 Pastikan jendela Chrome dari `start-chrome.bat` masih terbuka dan sudah login.
-
 Double-click **`jalan.bat`**. Urutannya:
 
-1. `jobstreet_cdp.py` — cari lowongan JobStreet (2 halaman × semua keyword)
-2. `jobstreet_detail.py` — ambil deskripsi (untuk skor & surat)
-3. `discover.py` + `enrich.py` — cari lowongan LinkedIn
-4. `score.py` — nilai semua lowongan, pilih CV terbaik per lowongan
-5. `coverletter.py` — buat surat lamaran
-6. `batch_apply.py` — **lamar otomatis di JobStreet** (jeda 90–240 detik antar lamaran)
-7. `apply_linkedin.py --probe` — cek lowongan LinkedIn mana yang punya tombol Easy Apply
-8. `apply_linkedin.py --queue` — isi formulir Easy Apply **sampai halaman Review** (belum dikirim)
-9. `apply_linkedin.py --list` — lihat daftar yang menunggu persetujuanmu
+1. `jobstreet_cdp.py` — cari lowongan JobStreet
+2. `discover.py -p linkedin` — cari lowongan LinkedIn
+3. `enrich.py` — ambil deskripsi lowongan LinkedIn
+4. `score.py --rescore` — nilai awal & pilih CV terbaik
+5. `jobstreet_detail.py` — ambil deskripsi lowongan JobStreet
+6. `score.py --rescore` — nilai ulang dengan deskripsi lengkap
+7. `coverletter.py` — buat surat lamaran
+8. `batch_apply.py` — **lamar otomatis di JobStreet** (jeda 90–240 detik)
+9. `apply_linkedin.py --probe` — cek lowongan LinkedIn yang punya tombol Easy Apply
+10. `apply_linkedin.py --queue` — isi formulir Easy Apply **sampai halaman Review** (belum dikirim)
+11. `apply_linkedin.py --list` — lihat daftar yang menunggu persetujuanmu
+
+`jalan.bat` berhenti dan memberi pesan kalau ada langkah yang gagal (mis. kena
+Cloudflare challenge atau sesi login habis). Data yang sudah tersimpan aman;
+perbaiki lalu jalankan ulang — lowongan yang sudah diproses tidak diulang.
+
+`batch_apply.py --dry-run` sengaja boleh dijalankan walau konfigurasi belum
+lengkap (tidak submit apa pun; hanya melihat antrean & mengisi formulir).
+Untuk melamar sungguhan, preflight tetap wajib lolos.
+
+Setelah `batch_apply.py`, `needs_review` berarti bot menemukan pertanyaan yang
+belum ada aturannya (lihat `out/questions.jsonl` + screenshot) — tambahkan
+aturannya di `screening.yaml`. Lowongan yang gagal teknis bisa dicoba ulang
+dengan `batch_apply.py --retry-failed`.
 
 ### Mengirim lamaran LinkedIn
 
@@ -220,7 +284,18 @@ LinkedIn **tidak** dikirim otomatis. Bot menyiapkan sampai halaman Review
 .venv\Scripts\python.exe apply_linkedin.py --approve <JOB_ID>
 ```
 
-Screenshot bukti tersimpan di `out/li-done-<JOB_ID>.png`.
+- Tab Chrome untuk lowongan yang siap di-approve (`queued`) dibiarkan terbuka.
+- Lowongan `needs_review` juga meninggalkan tab terbuka supaya bisa dijawab manual;
+  setelah aturan ditambah, `--queue` berikutnya otomatis mencoba ulang
+  (baris `needs_review` diganti hasil terbaru, tidak menumpuk).
+- `--approve` menolak kalau lowongan sudah pernah terkirim / `submit_unconfirmed`
+  atau kuota harian habis. Kalau tab Review hilang, antrean `queued` di-reset ke
+  `needs_review` agar bisa di-queue ulang (tidak nyangkut selamanya).
+- Kuota `--queue` dikurangi jumlah antrean `queued` yang belum di-approve.
+- Screenshot bukti tersimpan di `out/li-done-<JOB_ID>.png`. Kalau tombol Submit
+  masih terlihat setelah diklik, status dicatat `submit_unconfirmed` (cek manual).
+- Kalau sesi Chrome ditutup/restart, antrean `queued` tidak bisa di-approve;
+  jalankan ulang `--queue` (lowongan `needs_review` otomatis dicoba lagi).
 
 ### Kalau bot berhenti di sebuah pertanyaan
 
@@ -237,24 +312,29 @@ Itu artinya pertanyaan itu belum ada aturannya. Pilihanmu:
 
 ---
 
-## 9. Batas harian & jeda (penting agar akun aman)
+## 10. Batas harian & jeda (penting agar akun aman)
 
 Di `config.yaml`:
 
 ```yaml
-daily_apply_limit: 50      # maksimal lamaran per 24 jam (bisa diturunkan)
+daily_apply_limit: 20       # maksimal lamaran terkirim per 24 jam (semua portal)
+linkedin_request_delay: 20  # jeda antar request LinkedIn (detik)
 ```
 
-Jeda antar lamaran JobStreet diatur di `batch_apply.py` lewat `--min-gap` dan
-`--max-gap` (satuan detik). Default `jalan.bat` pakai 90–240 detik.
-
-Saran: mulai dari `daily_apply_limit: 15`, lihat 2–3 hari apakah aman, baru naik.
-Bot ini melamar dengan akun kamu sendiri — kalau terlalu agresif, akun bisa
-dibatasi JobStreet/LinkedIn.
+- Kuota dihitung dari semua lamaran `submitted` (JobStreet + LinkedIn) dalam
+  24 jam terakhir. `batch_apply.py` dan `apply_linkedin.py --queue/--approve`
+  sama-sama menghormatinya. Nilai `0` = tidak boleh melamar sama sekali.
+- Jeda antar lamaran JobStreet diatur di `batch_apply.py` lewat `--min-gap` dan
+  `--max-gap` (satuan detik). Default `jalan.bat` pakai 90–240 detik.
+- Guest API LinkedIn gampang kena 429: bot menunggu 40–70 detik lalu mengulang
+  (maks 3x). Jeda default 20 detik + acak untuk `discover.py` dan `enrich.py`.
+- Saran: mulai dari `daily_apply_limit: 15–20`, lihat 2–3 hari apakah aman,
+  baru naik. Bot ini melamar dengan akun kamu sendiri — otomasi agresif berisiko
+  akun dibatasi JobStreet/LinkedIn.
 
 ---
 
-## 10. Otomatis tiap hari (opsional)
+## 11. Otomatis tiap hari (opsional)
 
 Windows Task Scheduler, jalankan sekali di PowerShell (ganti path):
 
@@ -269,13 +349,54 @@ Syaratnya: laptop menyala jam 9 dan Chrome bot sudah terbuka + login.
 
 ---
 
-## 11. Lihat hasil
+## 12. Lihat hasil
 
 - `out/coverletters/jobstreet-<id>.md` — surat lamaran
 - `out/apply-done-<id>.png` — bukti lamaran JobStreet
 - `out/li-done-<id>.png` — bukti lamaran LinkedIn
-- `out/questions.jsonl` — semua pertanyaan screening + jawabannya (audit)
-- Daftar yang harus dilamar manual (lamaran dialihkan ke situs perusahaan):
+- `out/questions.jsonl` — semua pertanyaan screening + jawabannya (audit, berisi job id & waktu; izin file 0600)
+- `out/batch-report.json` — ringkasan run terakhir `batch_apply.py`
+- `data/jobs.db.bak-*` — backup otomatis sebelum migrasi kolom DB lama (disimpan 3 terbaru)
+- Ringkasan cepat semua status, kuota 24 jam, top lowongan, dan pertanyaan yang
+  belum ada aturannya:
+
+```powershell
+.venv\Scripts\python.exe report.py
+.venv\Scripts\python.exe report.py --json
+```
+
+- Keyword gap per lowongan (mana skill iklan yang sudah/belum terlihat di CV;
+  hanya saran, tidak pernah mengubah CV):
+
+```powershell
+.venv\Scripts\python.exe tailor.py --job linkedin:123456 --save
+.venv\Scripts\python.exe tailor.py --top 3
+```
+
+- Pengingat follow-up (lamaran terkirim >= N hari tanpa kabar + template):
+
+```powershell
+.venv\Scripts\python.exe followup.py --days 7
+.venv\Scripts\python.exe followup.py --days 7 --lang en --save
+```
+
+- Notifikasi Telegram (opsional, tanpa env hanya cetak ringkasan):
+
+```powershell
+$env:TELEGRAM_BOT_TOKEN="..."; $env:TELEGRAM_CHAT_ID="..."
+.venv\Scripts\python.exe notify.py --dry-run
+.venv\Scripts\python.exe notify.py
+```
+
+- Housekeeping opsional (arsip lowongan yang tak terlihat >= N hari & hapus
+  screenshot lama; default mati, ada `--dry-run`):
+
+```powershell
+.venv\Scripts\python.exe housekeeping.py --archive-stale-days 30 --prune-screenshots-days 14 --dry-run
+```
+
+- Daftar yang harus dilamar manual (lamaran dialihkan ke situs perusahaan,
+  termasuk lowongan Dealls/Kalibrr/Karirhub/Himalayas yang lolos skor & filter):
 
 ```powershell
 .venv\Scripts\python.exe manual_list.py --min-score 55 --limit 10
@@ -286,58 +407,144 @@ Syaratnya: laptop menyala jam 9 dan Chrome bot sudah terbuka + login.
 ```powershell
 .venv\Scripts\python.exe export_tracker.py
 ```
-→ `out/job-application-tracker.xlsx`
+→ `out/job-application-tracker.xlsx` (termasuk status `queued`/`needs_review`)
+
+### Google Sheets (opsional)
+
+Butuh OAuth client Google (Desktop app) dan file token di
+`~/.config/autoapply/google-oauth-token.json` berisi `client_id` +
+`client_secret` (atau path lain via env `GOOGLE_OAUTH_TOKEN`). Lalu:
+
+```powershell
+.venv\Scripts\python.exe google_auth.py --url          # buka URL, login, izinkan
+.venv\Scripts\python.exe google_auth.py --code "<URL redirect lengkap termasuk ?state=...>"
+.venv\Scripts\python.exe google_tracker.py             # buat/update spreadsheet
+```
+
+Token disimpan dengan izin 0600; scope hanya Google Sheets. Parameter `state`
+wajib cocok dan file state dihapus setelah dipakai. Jangan pernah push token ke repo.
 
 ---
 
-## 12. Masalah yang sering muncul
+## 13. Masalah yang sering muncul
 
 | Gejala | Penyebab & solusi |
 |---|---|
+| `PREFLIGHT GAGAL` | Masih ada placeholder di `profile.yaml`/`screening.yaml`. Perbaiki sesuai daftar, cek dengan `preflight.py`. |
 | `ECONNREFUSED 127.0.0.1:9222` | Chrome bot belum dibuka. Jalankan `start-chrome.bat`. |
-| Lowongan `blocked: true` / muncul "Just a moment..." | Cloudflare. Tunggu 5–10 menit, jangan jalankan berulang cepat. Pastikan login di Chrome bot dan tidak pakai VPN aneh. |
+| Lowongan `blocked: true` / muncul "Just a moment..." | Cloudflare. Bot menunggu ~30 detik; kalau tetap, selesaikan captcha di tab Chrome yang dibiarkan terbuka, tunggu 5–10 menit, jangan jalankan berulang cepat. |
+| LinkedIn 429 di `discover`/`enrich` | Terlalu cepat. Naikkan `linkedin_request_delay` (mis. 30), jalankan lagi besok. |
 | `database is locked` | Ada proses lain yang masih jalan. Tutup jendela bot yang lain, tunggu 1 menit, jalankan lagi. |
-| Bot berhenti: `? [radio] ...` | Pertanyaan belum ada aturannya → tambah di `screening.yaml` atau submit manual di tab yang terbuka. |
+| Bot berhenti: `? [radio] ...` atau `? [blocked] ...` | Pertanyaan belum ada aturannya / masuk `blocked_topics` → tambah aturan di `screening.yaml` atau submit manual di tab yang terbuka. |
 | `tombol Easy Apply tidak muncul` | Lowongan LinkedIn itu tidak pakai Easy Apply (lamaran di situs perusahaan). Lihat `manual_list.py`. |
 | `deskripsi kosong` / `sudah ditutup (expired)` | Lowongan sudah tidak tersedia; bot menandai `archived` dan lanjut. |
 | Skor semua rendah | `profile.yaml`: `skills` dan `target_roles` belum sesuai isi CV. Tambah skill yang benar-benar kamu punya. |
 | Tidak ada lowongan baru | Keyword di `config.yaml` terlalu sempit, atau lokasi di `lokasi_diterima` kurang. Tambah keyword/lokasi. |
+| `submit_unconfirmed` | Bot mengklik Submit tapi tombol masih terlihat (mungkin validasi/captcha). Cek screenshot di `out/` lalu submit manual kalau perlu. |
+| Sesi login habis | Login ulang di jendela Chrome bot, lalu jalankan ulang. |
+| DB lama setelah update | `core.connect()` otomatis menambah kolom baru dan menyimpan backup `data/jobs.db.bak-*`. Cek kesehatan dengan `preflight.py --check-db`. |
 
 ---
 
-## 13. Etika & risiko (baca sebelum dipakai)
+## 14. Etika & risiko (baca sebelum dipakai)
 
 - Bot ini melamar **atas nama akunmu**. Semua data yang dikirim (CV, surat,
   jawaban) adalah tanggung jawab kamu. Jangan mengklaim pengalaman yang tidak
-  kamu punya — `positive_fallback: true` bisa membuat itu terjadi tanpa kamu sadari.
-- JobStreet/LinkedIn punya ketentuan penggunaan. Otomasi agresif berisiko akun
-  dibatasi/ditangguhkan. Jeda manusiawi dan batas harian rendah mengurangi risiko
-  tapi tidak menghilangkannya.
+  kamu punya — biarkan `positive_fallback: false`.
+- JobStreet/LinkedIn punya ketentuan penggunaan yang melarang otomasi. Risiko
+  akun dibatasi/ditangguhkan tidak nol. Jeda manusiawi dan batas harian rendah
+  mengurangi risiko tapi tidak menghilangkannya. Jangan pernah menurunkan jeda
+  LinkedIn ke angka agresif.
+- Pertanyaan EEO/data pribadi/legal (agama, gender, tanggal lahir, disabilitas,
+  KTP/NPWP, sponsorship visa, izin mengemudi, potong gaji) ada di
+  `blocked_topics` — bot berhenti dan kamu jawab manual.
 - Jangan pakai untuk lowongan yang meminta data sensitif (KTP, rekening) di
   formulir pihak ketiga. Bot berhenti sendiri kalau formulir pindah ke situs lain
-  (`external_site`) — itu tanda harus dilamar manual.
-- Bot hanya jalan di laptop kamu; tidak ada data yang dikirim ke server kami.
+  (`external_site`) — itu tanda harus dilamar manual. Waspadai juga lowongan
+  yang meminta biaya pendaftaran / kontak hanya via WhatsApp/Telegram.
+- File CV, `profile.yaml`, `screening.yaml`, token Google, dan database ada di
+  laptop kamu saja. `profile.yaml` & `screening.yaml` adalah TEMPLATE yang
+  di-track git — setelah diisi data asli (nama, email, telepon, gaji, perusahaan),
+  JANGAN push ke repo publik. File sensitif lain (`data/`, `out/`, `.venv/`,
+  token, backup `*.bak-*`) sudah di-gitignore.
 
 ---
 
-## 14. Perintah lengkap (referensi)
+## 15. Portal tambahan (Dealls / Kalibrr / Karirhub / Himalayas)
+
+`discover.py` bisa menarik lowongan dari **Dealls** (API JSON publik
+`api.sejutacita.id`), **Kalibrr** (API JSON publik), **Karirhub** (agregator
+lowongan Kemnaker yang juga memuat link Glints/platform lain), dan **Himalayas**
+(lowongan remote global) selain LinkedIn. Aktifkan di `config.yaml`:
+
+```yaml
+portals:
+  - linkedin
+  - dealls      # opsional
+  - kalibrr     # opsional
+  - karirhub    # opsional
+  - himalayas   # opsional (remote global, bahasa Inggris)
+```
+
+Catatan:
+- Lamaran ke Dealls/Kalibrr **tidak** dikirim otomatis oleh bot (belum ada
+  adapter form-nya) — bot hanya mencari, menilai, memilih CV, membuat surat,
+  lalu menampilkannya lewat `manual_list.py` untuk kamu lamar manual.
+- `enrich.py` hanya untuk LinkedIn; Dealls/Karirhub sudah membawa skill/workplace
+  type di snippet, Kalibrr membawa salary/deskripsi singkat, Himalayas membawa
+  deskripsi penuh.
+- Hormati ketentuan platform: selalu buka link asli lowongan untuk melamar &
+  jangan re-publish daftar lowongan ke platform lain (khususnya data Himalayas).
+
+---
+
+## 16. Test & development
+
+```powershell
+.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.venv\Scripts\python.exe -m pytest -q      # 107 tes, tanpa network/browser
+.venv\Scripts\python.exe -m ruff check .   # lint
+```
+
+CI GitHub Actions (`.github/workflows/ci.yml`) menjalankan ruff + pytest di
+setiap push/PR.
+
+---
+
+## 17. Perintah lengkap (referensi)
 
 Semua dijalankan dari folder `autoapply`, pakai `.venv\Scripts\python.exe`.
 
 ```powershell
-# CV
+# Persiapan
 .venv\Scripts\python.exe cv_index.py --scan
 .venv\Scripts\python.exe cv_index.py --list
+.venv\Scripts\python.exe preflight.py --check-db
+.venv\Scripts\python.exe quickstart.py
+.venv\Scripts\python.exe report.py
+.venv\Scripts\python.exe tailor.py --top 3
+.venv\Scripts\python.exe followup.py --days 7
+.venv\Scripts\python.exe notify.py --dry-run
+.venv\Scripts\python.exe housekeeping.py --archive-stale-days 30 --dry-run
+
+# Portal tambahan (opsional, aktifkan di config.yaml portals)
+.venv\Scripts\python.exe discover.py -p dealls
+.venv\Scripts\python.exe discover.py -p kalibrr
+.venv\Scripts\python.exe discover.py -p karirhub
+.venv\Scripts\python.exe discover.py -p himalayas
 
 # JobStreet
 .venv\Scripts\python.exe jobstreet_cdp.py --pages 2
 .venv\Scripts\python.exe jobstreet_detail.py --limit 60
 .venv\Scripts\python.exe batch_apply.py --min-score 45 --min-gap 90 --max-gap 240
-.venv\Scripts\python.exe batch_apply.py --dry-run          # lihat antrean tanpa melamar
+.venv\Scripts\python.exe batch_apply.py --dry-run             # lihat antrean tanpa submit
+.venv\Scripts\python.exe batch_apply.py --retry-failed        # coba ulang yang gagal teknis
+.venv\Scripts\python.exe jobstreet_apply.py --prepare jobstreet:96204509
+.venv\Scripts\python.exe jobstreet_apply.py --submit  jobstreet:96204509
 
 # LinkedIn
 .venv\Scripts\python.exe discover.py -p linkedin
-.venv\Scripts\python.exe enrich.py
+.venv\Scripts\python.exe enrich.py --limit 40
 .venv\Scripts\python.exe apply_linkedin.py --probe 15 --min-score 45
 .venv\Scripts\python.exe apply_linkedin.py --queue 3 --min-score 45
 .venv\Scripts\python.exe apply_linkedin.py --list
@@ -346,8 +553,10 @@ Semua dijalankan dari folder `autoapply`, pakai `.venv\Scripts\python.exe`.
 # Nilai ulang & surat
 .venv\Scripts\python.exe score.py --rescore --top 10
 .venv\Scripts\python.exe coverletter.py --top 80
+.venv\Scripts\python.exe coverletter.py --job jobstreet:96204509
 
 # Laporan
 .venv\Scripts\python.exe manual_list.py --min-score 55 --limit 10
 .venv\Scripts\python.exe export_tracker.py
+.venv\Scripts\python.exe google_tracker.py
 ```
