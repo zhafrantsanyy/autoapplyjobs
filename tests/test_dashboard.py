@@ -307,6 +307,20 @@ def test_search_filters_saved_even_when_missing_from_old_config(home):
         settings.save_config({"search_max_age_days": "99"})
 
 
+def test_runner_exposes_progress_of_running_step(home):
+    import enrich
+    code = (f"import time, pathlib\nprint({enrich.progress(12, 40, 880, 20)!r})\n"
+            "while not pathlib.Path('lanjut').exists(): time.sleep(0.02)")
+    r = Runner()
+    r.start("tes", [Step("a", "A", script(home, "p.py", code)), Step("b", "B", script(home, "q.py", ""))])
+    wait_for(lambda: "progress" in r.state()["steps"][0])
+    first, second = r.state()["steps"]
+    (home / "lanjut").touch()
+    r.join(20)
+    assert (first["progress"], first["eta"]) == ("12/40", "sisa sekitar 35 menit")
+    assert "progress" not in second
+
+
 def test_stop_waits_for_gap_between_applications(home):
     """Stop saat formulir sedang dikirim tidak boleh memutus proses sebelum tercatat."""
     code = ("import time, pathlib\nprint('[1/2] mengisi')\n"

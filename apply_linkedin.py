@@ -151,7 +151,7 @@ def shot(page, name: str) -> str:
     OUT.mkdir(exist_ok=True)
     p = OUT / f"{name}.png"
     try:
-        page.screenshot(path=str(p), timeout=8000, animations="disabled")
+        core.capture(page, p)
     except Exception as exc:  # noqa: BLE001
         print(f"   (screenshot dilewati: {str(exc)[:60]})", flush=True)
         return ""
@@ -608,7 +608,7 @@ def cmd_probe(browser, conn: sqlite3.Connection, limit: int, min_score: float) -
     for idx, row in enumerate(rows):
         page = None
         try:
-            page = browser.contexts[0].new_page()
+            page = core.open_tab(browser)
             open_job(page, row["job_id"])
             url = page.url or ""
             if session_lost(url):
@@ -678,7 +678,7 @@ def cmd_queue(browser, conn: sqlite3.Connection, limit: int, min_score: float,
         page = None
         keep_open = False
         try:
-            page = browser.contexts[0].new_page()
+            page = core.open_tab(browser)
             open_job(page, row["job_id"])
             if session_lost(page.url):
                 print("sesi LinkedIn tidak login — login dulu di Chrome bot, queue dibatalkan")
@@ -838,7 +838,6 @@ def cmd_approve(browser, conn: sqlite3.Connection, job_id: str, cfg: dict | None
         return 1
     btn = find_submit(page)
     try:
-        page.bring_to_front()
         before, url_before = jsa.sent_messages(jsa.visible_text(page)), page.url or ""
         if btn is None:
             raise RuntimeError("tombol Submit tidak ditemukan")
@@ -882,6 +881,7 @@ def cmd_approve(browser, conn: sqlite3.Connection, job_id: str, cfg: dict | None
     print(f"{result} | bukti: {evidence}")
     if not sent and session_lost(page.url):
         print("LinkedIn meminta login/verifikasi: selesaikan di tab yang dibiarkan terbuka")
+        core.show_tab(page)
     else:
         _close(page)
     return 0 if sent else 1

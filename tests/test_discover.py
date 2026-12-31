@@ -152,3 +152,42 @@ def test_enrich_marks_company_site_jobs_so_probe_skips_them(tmp_path, monkeypatc
     assert enrich.main() == 0
     rows = core.connect().execute("SELECT job_id, easy_apply, description FROM jobs ORDER BY job_id").fetchall()
     assert [tuple(r)[:2] for r in rows] == [("1", 0), ("2", None)] and all(r["description"] for r in rows)
+
+
+class _Resp:
+    def __init__(self, status_code, text=""):
+        self.status_code, self.text = status_code, text
+
+
+def test_enrich_gives_up_without_waiting_after_last_429(monkeypatch, capsys):
+    sleeps = []
+    monkeypatch.setattr(enrich.requests, "get", lambda *a, **k: _Resp(429))
+    monkeypatch.setattr(enrich.time, "sleep", sleeps.append)
+    assert enrich.fetch("linkedin", "1") == ("", False)
+    err = capsys.readouterr().err
+    assert len(sleeps) == 2 and err.count("tunggu") == 2
+    assert "(3/3), lewati dulu" in err
+
+
+def test_enrich_progress_line():
+    assert enrich.progress(0, 40, 0, 20) == "progres 0/40"
+    # 10 lowongan: 9 jeda sudah lewat, jeda ke-10 ikut dihitung → 75 dtk per lowongan
+    assert enrich.progress(10, 40, 730, 20) == "progres 10/40, sisa sekitar 38 menit"
+    assert enrich.progress(39, 40, 760, 20) == "progres 39/40, sisa kurang dari 1 menit"
+    assert enrich.progress(40, 40, 900, 20) == "progres 40/40"
+
+
+def test_enrich_main_reports_progress_for_failures_too(tmp_path, monkeypatch, capsys):
+    conn = disc.core.connect(tmp_path / "jobs.db")
+    for jid in ("1", "2"):
+        disc.upsert(conn, {"portal": "linkedin", "job_id": jid, "title": f"SEO {jid}", "company": "PT A",
+                           "location": "", "url": "https://x", "salary": "", "posted": "",
+                           "keyword": "seo", "snippet": ""})
+    conn.commit()
+    monkeypatch.setattr(enrich.core, "connect", lambda: conn)
+    monkeypatch.setattr(enrich.core, "load_config", lambda: {"linkedin_request_delay": 0})
+    monkeypatch.setattr(enrich, "fetch", lambda portal, jid: ("deskripsi" if jid == "1" else "", False))
+    monkeypatch.setattr("sys.argv", ["enrich.py"])
+    assert enrich.main() == 0
+    lines = [x for x in capsys.readouterr().out.splitlines() if x.startswith("progres")]
+    assert lines == ["progres 0/2", "progres 1/2, sisa kurang dari 1 menit", "progres 2/2"]

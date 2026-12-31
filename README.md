@@ -192,7 +192,9 @@ Di jendela Chrome itu:
    profil LinkedIn sudah lengkap (bagian *Resume/CV*).
 
 **Penting:**
-- Jendela Chrome ini harus tetap terbuka selama bot jalan.
+- Jendela Chrome ini harus tetap terbuka selama bot jalan, tapi boleh di-minimize:
+  bot bekerja di tab latar belakang dan hanya memunculkan jendelanya kalau JobStreet
+  minta login ulang atau captcha.
 - Jangan logout. Login sekali, bot pakai sesi itu terus.
 - Jangan pakai Chrome biasa untuk login — bot pakai profil `chrome-jobapply`.
 - Port debug 9222 hanya terbuka di localhost. Jangan pernah di-expose ke internet.
@@ -455,6 +457,8 @@ linkedin_easy_apply_only: true   # utamakan lowongan LinkedIn yang bisa Easy App
   `--max-gap` (satuan detik). Default `jalan.bat` pakai 90–240 detik.
 - Guest API LinkedIn gampang kena 429: bot menunggu 40–70 detik lalu mengulang
   (maks 3x). Jeda default 20 detik + acak untuk `discover.py` dan `enrich.py`.
+  Mengambil 40 deskripsi bisa makan waktu sampai sekitar satu jam; dashboard menampilkan
+  jumlah yang sudah diproses dan perkiraan sisa waktunya.
 - Saran: mulai dari `daily_apply_limit: 15–20`, lihat 2–3 hari apakah aman,
   baru naik. Bot ini melamar dengan akun kamu sendiri — otomasi agresif berisiko
   akun dibatasi JobStreet/LinkedIn.

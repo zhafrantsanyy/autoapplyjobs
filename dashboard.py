@@ -90,7 +90,8 @@ def open_chrome() -> str:
     subprocess.Popen([exe, "--remote-debugging-port=9222", "--no-first-run", "--no-default-browser-check",
                       f"--user-data-dir={Path.home() / 'chrome-jobapply'}", *LOGIN_PAGES],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **detach)
-    return "Chrome bot dibuka. Login JobStreet dan LinkedIn di jendela itu, lalu biarkan terbuka"
+    return ("Chrome bot dibuka. Login JobStreet dan LinkedIn di jendela itu, "
+            "lalu minimize saja (jangan ditutup)")
 
 
 class Server(ThreadingHTTPServer):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -14,6 +15,8 @@ import core
 
 MIN_SCORE = core.MIN_SCORE
 LOG_LINES = 5000
+# "progres 12/40, sisa sekitar 35 menit" (dicetak skrip yang lama, mis. enrich.py)
+PROGRESS = re.compile(r"progres (\d+/\d+)(?:, (.+))?")
 
 
 @dataclass(frozen=True)
@@ -180,6 +183,10 @@ class Runner:
             self._log.append((self._seq, line))
             if line.strip():
                 self._last_line = line.strip()
+            if m := PROGRESS.fullmatch(line.strip()):
+                for s in self._state["steps"]:
+                    if s["status"] == "running":
+                        s.update(progress=m[1], eta=m[2] or "")
             if self._stop:
                 self._kill_if_safe()
 

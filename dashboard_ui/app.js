@@ -144,14 +144,15 @@ function drawRun(fresh, reset) {
     bar.replaceChildren(h("span", { class: "mark running" }),
       h("div", { class: "grow" }, h("b", {}, st.title), h("div", { class: "small muted" },
         st.stopping ? "Menunggu titik aman untuk berhenti. Lamaran yang sedang diisi diselesaikan dulu."
-          : `Langkah ${Math.max(0, i) + 1} dari ${st.steps.length}: ${cur ? cur.label : ""}`)),
+          : `Langkah ${Math.max(0, i) + 1} dari ${st.steps.length}: ${cur ? cur.label : ""}`
+            + (cur && cur.progress ? ` (${[cur.progress, cur.eta].filter(Boolean).join(", ")})` : ""))),
       h("button", { class: "sm", disabled: st.stopping, onclick: stopRun }, "Hentikan"));
   }
   document.querySelectorAll("[data-run]").forEach((b) => { b.disabled = st.running; });
   const box = $("run-steps");
   if (box) box.replaceChildren(...st.steps.map((x) => h("li", {},
     h("span", { class: "mark " + x.status, "aria-hidden": "true" }, MARK[x.status]),
-    h("span", {}, x.label), h("span", { class: "small muted" }, STEP[x.status]))));
+    h("span", {}, x.label), h("span", { class: "small muted" }, x.status === "running" && x.progress ? x.progress : STEP[x.status]))));
   const log = $("run-log");
   if (log) {
     $("run-empty").hidden = !!st.started;
@@ -226,7 +227,7 @@ function setupCard() {
       h("a", { class: "btn sm", href: "#pengaturan/profil" }, o.problems.length ? "Isi sekarang" : "Ubah")],
     [o.cv_indexed > 0, "Unggah CV", o.cv_indexed ? `${o.cv_indexed} CV siap dipakai` : "Belum ada CV yang terbaca",
       h("a", { class: "btn sm", href: "#pengaturan/cv" }, o.cv_indexed ? "Kelola" : "Unggah")],
-    [o.chrome, "Buka Chrome bot dan login", o.chrome ? "Terhubung. Pastikan sudah login JobStreet dan LinkedIn" : "Biarkan jendelanya terbuka selama bot jalan",
+    [o.chrome, "Buka Chrome bot dan login", o.chrome ? "Terhubung. Pastikan sudah login JobStreet dan LinkedIn" : "Setelah login, jendelanya boleh di-minimize tapi jangan ditutup",
       o.chrome ? h("span") : chromeBtn("sm")],
   ];
   if (steps.every((x) => x[0])) return null;

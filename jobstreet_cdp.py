@@ -108,7 +108,6 @@ def main() -> int:
             print("Chrome tidak punya context/tab — buka Chrome bot dulu",
                   file=sys.stderr)
             return 1
-        ctx = browser.contexts[0]
 
         for kw in keywords:
             for pnum in range(1, pages + 1):
@@ -116,7 +115,7 @@ def main() -> int:
                 page = None
                 print(f"[jobstreet] {kw} hal {pnum} → {url}", flush=True)
                 try:
-                    page = ctx.new_page()
+                    page = core.open_tab(browser)
                     data = _load_page(page, url)
                 except Exception as exc:  # noqa: BLE001
                     print(f"  ! gagal: {str(exc)[:90]}", file=sys.stderr)
@@ -125,6 +124,7 @@ def main() -> int:
                 if data.get("challenge"):
                     print("  x kena Cloudflare challenge — selesaikan captcha di jendela Chrome "
                           "(tab dibiarkan terbuka)", file=sys.stderr)
+                    core.show_tab(page)
                     blocked = True
                     break
                 if page is not None:

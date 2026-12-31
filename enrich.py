@@ -56,10 +56,13 @@ def fetch(portal: str, job_id: str, max_attempts: int = 3) -> tuple[str, bool]:
         if r.status_code == 200:
             return strip_html(r.text)[:DESC_LIMIT], is_external(r.text)
         if r.status_code in (429, 999):
+            if attempt == max_attempts:
+                print(f"    ! {r.status_code} terus ({attempt}/{max_attempts}), lewati dulu", file=sys.stderr)
+                return "", False
             wait = random.uniform(40, 70) if r.status_code == 429 else 15 * attempt
-            print(f"    ~ {r.status_code}, tunggu {wait:.0f}s ({attempt}/{max_attempts})", file=sys.stderr)
-            if attempt < max_attempts:
-                time.sleep(wait)
+            print(f"    ~ {r.status_code}, dibatasi LinkedIn, tunggu {wait:.0f}s ({attempt}/{max_attempts})",
+                  file=sys.stderr)
+            time.sleep(wait)
             continue
         if r.status_code >= 500 and attempt < max_attempts:
             time.sleep(random.uniform(2, 5) * attempt)
@@ -67,6 +70,16 @@ def fetch(portal: str, job_id: str, max_attempts: int = 3) -> tuple[str, bool]:
         print(f"    ! HTTP {r.status_code}", file=sys.stderr)
         return "", False
     return "", False
+
+
+def progress(done: int, total: int, elapsed: float, delay: float) -> str:
+    """Baris progres yang dibaca dash_runner.PROGRESS untuk ditampilkan di dashboard."""
+    line = f"progres {done}/{total}"
+    if 0 < done < total:
+        # jeda sesudah lowongan terakhir belum termasuk di elapsed, padahal akan dijalani
+        left = (elapsed + delay) / done * (total - done)
+        line += ", sisa " + ("kurang dari 1 menit" if left < 60 else f"sekitar {round(left / 60)} menit")
+    return line
 
 
 def main() -> int:
@@ -90,7 +103,11 @@ def main() -> int:
     if rows and delay > 0:
         print(f"jeda antar request: {delay:.0f}s (linkedin_request_delay di config.yaml)")
 
+    if rows:
+        print(progress(0, len(rows), 0, delay))
+
     ok = 0
+    started = time.monotonic()
     for idx, row in enumerate(rows):
         desc, external = fetch(args.portal, row["job_id"])
         if not desc:
@@ -113,6 +130,7 @@ def main() -> int:
             conn.commit()
             ok += 1
             print(f"  + {(row['title'] or '')[:50]} ({len(desc)} char)")
+        print(progress(idx + 1, len(rows), time.monotonic() - started, delay))
         if delay > 0 and idx + 1 < len(rows):
             time.sleep(delay + random.uniform(0, 3))
 
