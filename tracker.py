@@ -15,7 +15,7 @@ TAMPIL = {
     "external_site": "Perlu apply manual (situs employer)",
     "failed": "Gagal (formulir tidak bisa diisi)",
     "submit_button_not_found": "Gagal (tombol submit tidak ketemu)",
-    "submit_unconfirmed": "Gagal (submit tidak terkonfirmasi)",
+    "submit_unconfirmed": "Cek manual (Submit sudah diklik, mungkin terkirim)",
     "login_required": "Gagal (login diperlukan)",
     "no_continue": "Gagal (tombol Continue tidak ketemu)",
     "error": "Error teknis",

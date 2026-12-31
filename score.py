@@ -3,12 +3,13 @@
 
 Heuristik, tanpa LLM (gratis & cepat). Skor 0-100:
   title match        40  (role target muncul di judul)
+  bidang berdekatan  20  (hanya kalau ada skill kamu yang cocok)
   skill match        30  (skill di deskripsi, maks 6 skill dihitung)
   lokasi             15
   fresh (<=14 hari)  10
   penalti seniority -25  (lowongan senior/lead padahal level junior/mid)
   flag scam/red-flag -15 (indikasi lowongan mencurigakan; tidak auto-skip)
-  dealbreaker/gaji di bawah minimum -> status 'skipped' (skor 0)
+  dealbreaker/gaji di bawah minimum/lokasi di luar daftar -> status 'skipped' (skor 0)
 
 Pencocokan memakai batas kata (bukan substring): "intern" tidak membuang
 "International", "api" tidak cocok ke "capital".
@@ -142,19 +143,30 @@ def _salary_min(profile: dict) -> int:
     return 0
 
 
+_MIN_PLAUSIBLE_SALARY = 100_000      # di bawah ini pasti bukan gaji bulanan rupiah
+_AMOUNT = r"(?:(?:rp|idr)\.?\s*)?\d+(?:[.,]\d+)*\s*(?:jt|juta|million|rb|ribu)?(?![a-z\d])"
+_SALARY_MENTION = re.compile(
+    r"\b(?:gaji|salary|upah|kompensasi|remunerasi)\b[^\d\n.;•|]{0,30}?"
+    rf"({_AMOUNT}(?:\s*(?:-|–|—|sampai|hingga|s/d|to)\s*{_AMOUNT})?(?:\s*(?:/|per)\s*(?:tahun|thn|year|annum))?)",
+    re.I,
+)
+_NOT_MONTHLY = re.compile(r"\s*(?:/|per)\s*(?:hari|jam|minggu|day|hour|week)\b", re.I)
+
+
 def _job_salary_range(job: dict) -> tuple[int, int] | None:
     """Ambil rentang gaji dari field salary; kalau kosong, cari baris bergaji di deskripsi."""
     rng = core.parse_salary_idr(job.get("salary") or "")
-    if rng is not None:
+    if rng is not None and rng[1] >= _MIN_PLAUSIBLE_SALARY:
         return rng
+    # deskripsi sering tanpa baris baru, jadi hanya baca angka uang tepat SETELAH kata gaji
+    # ("2 orang staf ... gaji kompetitif" bukan gaji 2 rupiah)
     text = " ".join(str(job.get(k) or "") for k in ("description", "snippet"))
-    if not text:
-        return None
-    for line in re.split(r"[\n•;|]", text):
-        if re.search(r"\b(gaji|salary|upah|kompensasi|remunerasi)\b", line, re.I):
-            rng = core.parse_salary_idr(line[:160])
-            if rng is not None:
-                return rng
+    for m in _SALARY_MENTION.finditer(text):
+        if _NOT_MONTHLY.match(text, m.end()):
+            continue
+        rng = core.parse_salary_idr(m.group(1))
+        if rng is not None and rng[1] >= _MIN_PLAUSIBLE_SALARY:
+            return rng
     return None
 
 
@@ -166,6 +178,26 @@ def _remote_ok(job: dict, body: str) -> bool:
         return False
     return bool(re.search(r"\b(fully remote|remote work|remote-first|work from home|wfh|"
                           r"remote position|remote role)\b", body))
+
+
+def _location_ok(location: str, wanted: list[str]) -> bool:
+    """Lokasi lowongan termasuk `lokasi_diterima`?
+
+    'indonesia' di samping nama kota hanya berarti lowongan yang lokasinya ditulis
+    "Indonesia" saja; kalau itu satu-satunya isi daftar, semua kota diterima.
+    """
+    loc = norm(location)
+    cities = [w for w in wanted if norm(w) not in ("indonesia", "remote")]
+    if any(core.phrase_in(w, loc) for w in cities):
+        return True
+    if core.phrase_in("jabodetabek", loc) and any(norm(w) in _JABODETABEK for w in cities):
+        return True
+    if any(norm(w) == "indonesia" for w in wanted):
+        return loc == "indonesia" or not cities
+    return False
+
+
+_JABODETABEK = ("jakarta", "bogor", "depok", "tangerang", "bekasi")
 
 
 def score_job(job: dict, p: dict, now: datetime | None = None) -> tuple[float, str, bool]:
@@ -192,9 +224,6 @@ def score_job(job: dict, p: dict, now: datetime | None = None) -> tuple[float, s
     if hit_roles:
         score += 40
         reasons.append(f"role:{hit_roles[0]}")
-    elif any(core.phrase_in(w, title) for w in _ADJACENT):
-        score += 20
-        reasons.append("role:adjacent")
 
     skills = [s for s in (p.get("skills") or []) if s]
     hit_groups: dict[str, str] = {}
@@ -204,18 +233,25 @@ def score_job(job: dict, p: dict, now: datetime | None = None) -> tuple[float, s
     if hit_groups:
         hits = list(hit_groups.values())
         score += min(30, 6 * len(hits))
+        if not hit_roles and any(core.phrase_in(w, title) for w in _ADJACENT):
+            score += 20
+            reasons.append("role:adjacent")
         reasons.append("skill:" + "+".join(hits[:4]))
 
-    locs = [loc_ for loc_ in (p.get("lokasi_diterima") or []) if loc_]
+    location = str(job.get("location") or "").strip()
+    outside = False
+    locs = [str(loc_) for loc_ in (p.get("lokasi_diterima") or []) if loc_]
     if not locs:
         score += 15
         reasons.append("lokasi:bebas")
-    elif any(core.phrase_in(loc_, job.get("location") or "") for loc_ in locs) \
-            or _remote_ok(job, body):
+    elif _location_ok(location, locs) or _remote_ok(job, body):
         score += 15
-        reasons.append(f"lokasi:{(job.get('location') or '')[:20]}")
+        reasons.append(f"lokasi:{location[:20]}")
+    elif not location:
+        reasons.append("lokasi:tidak diketahui")
     else:
-        reasons.append(f"lokasi:luar({(job.get('location') or '')[:16]})")
+        outside = p.get("filter_lokasi", True) is not False
+        reasons.append(f"lokasi:luar({location[:16]})")
 
     posted = str(job.get("posted") or "").strip()
     if posted:
@@ -248,6 +284,8 @@ def score_job(job: dict, p: dict, now: datetime | None = None) -> tuple[float, s
         score -= 15
         reasons.append("flag:" + ",".join(flags[:3]))
 
+    if outside:
+        return 0.0, "; ".join(reasons), True
     return max(0.0, min(100.0, score)), "; ".join(reasons), False
 
 
@@ -345,7 +383,7 @@ def main() -> int:
     ).fetchall()
 
     skipped = conn.execute("SELECT COUNT(*) FROM jobs WHERE status='skipped'").fetchone()[0]
-    print(f"diskor: {scored} | skipped(dealbreaker/gaji): {skipped}")
+    print(f"diskor: {scored} | skipped(dealbreaker/gaji/lokasi): {skipped}")
     print(f"\n=== TOP {len(top)} ===")
     for i, t in enumerate(top, 1):
         cvtag = f" | CV: {t['cv_id']}" if t["cv_id"] else ""

@@ -239,6 +239,36 @@ def compose(profile: dict, job: dict, cv_label: str, picks: list[str],
     return _compose_id(profile or {}, job or {}, cv_label, picks)
 
 
+def generate(conn, profile: dict, r, lang: str | None = None):
+    """Buat & simpan surat untuk satu lowongan. Return path file, atau None (alasan dicetak)."""
+    cv_key = r["cv_id"]
+    if not cv_key:
+        print(f"  - skip {(r['title'] or '')[:40]}: belum ada CV terpilih")
+        return None
+    row = conn.execute("SELECT text,label FROM cvs WHERE cv_key=?", (cv_key,)).fetchone()
+    if not row:
+        print(f"  - skip {(r['title'] or '')[:40]}: CV {cv_key} tidak ada di index")
+        return None
+    job_text = f"{r['title'] or ''} {r['description'] or ''} {r['snippet'] or ''}"
+    picks = relevant(row["text"] or "", job_text, 3)
+    body = compose(profile, dict(r), row["label"] or cv_key, picks, lang=lang)
+
+    safe_jid = re.sub(r"[^\w.-]+", "_", str(r["job_id"]))
+    OUT.mkdir(parents=True, exist_ok=True)
+    fn = OUT / f"{r['portal']}-{safe_jid}.md"
+    fn.write_text(
+        f"# {r['title']} — {r['company']}\n\n"
+        f"- Portal: {r['portal']}\n- URL: {r['url']}\n- Skor: {r['score']}\n"
+        f"- CV: {cv_key}\n- Dibuat: {core.now_iso()}\n\n"
+        f"---\n\n{body}\n",
+        encoding="utf-8",
+    )
+    core.harden_file(fn)
+    core.record_application(conn, r["portal"], r["job_id"], cv_key, str(fn), "draft", "")
+    print(f"  + {(r['title'] or '')[:44]} → {fn.name} ({len(picks)} bullet)")
+    return fn
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--top", type=int, default=5)
@@ -260,43 +290,17 @@ def main() -> int:
     else:
         rows = conn.execute(
             "SELECT * FROM jobs WHERE status='scored' AND cv_id IS NOT NULL"
-            " ORDER BY score DESC LIMIT ?",
-            (args.top,),
+            " ORDER BY score DESC",
         ).fetchall()
+        # lowongan yang sudah diproses tidak boleh menghabiskan jatah --top
+        rows = [r for r in rows
+                if not core.already_processed(conn, r["portal"], r["job_id"])][: args.top]
 
     if not rows:
-        print("Tidak ada lowongan berstatus scored.")
-        return 1
+        print("Tidak ada lowongan baru yang perlu surat.")
+        return 1 if args.job else 0
 
-    OUT.mkdir(parents=True, exist_ok=True)
-    made = 0
-    for r in rows:
-        cv_key = r["cv_id"]
-        if not cv_key:
-            print(f"  - skip {(r['title'] or '')[:40]}: belum ada CV terpilih")
-            continue
-        row = conn.execute("SELECT text,label FROM cvs WHERE cv_key=?", (cv_key,)).fetchone()
-        if not row:
-            print(f"  - skip {(r['title'] or '')[:40]}: CV {cv_key} tidak ada di index")
-            continue
-        job_text = f"{r['title'] or ''} {r['description'] or ''} {r['snippet'] or ''}"
-        picks = relevant(row["text"] or "", job_text, 3)
-        body = compose(profile, dict(r), row["label"] or cv_key, picks, lang=args.lang)
-
-        safe_jid = re.sub(r"[^\w.-]+", "_", str(r["job_id"]))
-        fn = OUT / f"{r['portal']}-{safe_jid}.md"
-        fn.write_text(
-            f"# {r['title']} — {r['company']}\n\n"
-            f"- Portal: {r['portal']}\n- URL: {r['url']}\n- Skor: {r['score']}\n"
-            f"- CV: {cv_key}\n- Dibuat: {core.now_iso()}\n\n"
-            f"---\n\n{body}\n",
-            encoding="utf-8",
-        )
-        core.harden_file(fn)
-        core.record_application(conn, r["portal"], r["job_id"], cv_key, str(fn), "draft", "")
-        print(f"  + {(r['title'] or '')[:44]} → {fn.name} ({len(picks)} bullet)")
-        made += 1
-
+    made = sum(1 for r in rows if generate(conn, profile, r, args.lang) is not None)
     conn.commit()
     print(f"\n{made} cover letter dibuat di {OUT}")
     return 0

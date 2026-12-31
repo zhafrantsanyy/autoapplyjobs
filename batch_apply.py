@@ -7,7 +7,10 @@ Aturan:
   pakai --retry-failed untuk mencoba ulang yang gagal karena error teknis
 - batas harian dari config.yaml (daily_apply_limit, dihitung 24 jam, semua portal)
 - jeda acak antar lamaran (--min-gap .. --max-gap detik), default 45-120
-- pertanyaan yang tidak dikenali → lowongan dilewati (needs_review), batch lanjut
+- pertanyaan yang tidak dikenali → lowongan dilewati (needs_review), batch lanjut;
+  dicoba lagi otomatis setelah screening.yaml/profile.yaml diubah
+- sesi login habis / captcha / Chrome mati → batch BERHENTI (exit 2), lowongan yang
+  belum diproses tidak ditandai apa pun
 
     .venv/bin/python batch_apply.py --limit 5 --min-score 65
     .venv/bin/python batch_apply.py --limit 5 --dry-run     # siapkan saja, tidak submit
@@ -23,6 +26,7 @@ import time
 from playwright.sync_api import sync_playwright
 
 import core
+import coverletter
 import jobstreet_apply as jsa
 import score
 
@@ -36,9 +40,11 @@ def submitted_today(conn: sqlite3.Connection) -> int:
     return core.submitted_last_24h(conn)
 
 
-def already_applied(conn: sqlite3.Connection, job_id: str, retry_failed: bool = False) -> bool:
+def already_applied(conn: sqlite3.Connection, job_id: str, retry_failed: bool = False,
+                    retry_review: bool = False) -> bool:
     """True bila lowongan sudah diproses (draft surat BUKAN lamaran)."""
-    return core.already_processed(conn, "jobstreet", job_id, retry_failed=retry_failed)
+    return core.already_processed(conn, "jobstreet", job_id, retry_failed=retry_failed,
+                                  retry_review=retry_review)
 
 
 def _open_page(pw, browser, cdp: str, attempts: int = 6):
@@ -72,8 +78,14 @@ def main() -> int:
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--retry-failed", action="store_true",
                     help="coba ulang lowongan yang sebelumnya gagal teknis")
+    ap.add_argument("--retry-review", action="store_true",
+                    help="coba ulang needs_review walau screening.yaml/profile.yaml belum diubah")
     ap.add_argument("--cdp", default="http://127.0.0.1:9222")
     args = ap.parse_args()
+    if args.limit is not None and args.limit < 0:
+        ap.error("--limit harus >= 0")
+    if not 0 <= args.min_gap <= args.max_gap:
+        ap.error("--min-gap harus >= 0 dan tidak lebih besar dari --max-gap")
 
     cfg = core.load_config()
     screen = core.load_screen()
@@ -95,84 +107,102 @@ def main() -> int:
         " AND score >= ? ORDER BY score DESC",
         (args.min_score,),
     ).fetchall()
-    queue = [r for r in rows if not already_applied(conn, r["job_id"], args.retry_failed)][:want]
-    print(f"kandidat match: {len(rows)} | masuk antrean: {len(queue)}")
-    if not queue:
+    queue = [r for r in rows
+             if not already_applied(conn, r["job_id"], args.retry_failed, args.retry_review)]
+    print(f"kandidat match: {len(rows)} | belum diproses: {len(queue)}")
+    if not queue or want <= 0:
         print("tidak ada yang perlu dilamar")
         return 0
 
     core.ensure_out_dirs()
     results = []
+    stopped = ""
+    attempts = 0
     with sync_playwright() as pw:
         browser = pw.chromium.connect_over_cdp(args.cdp, timeout=20000)
-        for i, row in enumerate(queue, 1):
+        for row in queue:
+            if attempts >= want:
+                break
             job_id = row["job_id"]
             title = row["title"] or ""
             company = row["company"] or ""
-            skip_reason = ""
 
             bad = score.dealbreaker_hit(title, profile)
             if bad:
-                skip_reason = f"dealbreaker: {bad}"
-            letter_file = core.COVERLETTER_DIR / f"jobstreet-{job_id}.md"
-            letter = letter_file.read_text(encoding="utf-8").split("---", 1)[-1].strip() \
-                if letter_file.exists() else ""
-            if not skip_reason and not letter:
-                skip_reason = "surat belum ada"
-
-            if skip_reason:
-                print(f"\n[{i}/{len(queue)}] {title[:48]} — skip ({skip_reason})")
+                print(f"\n- {title[:48]} — skip (dealbreaker: {bad})")
                 if not args.dry_run:
                     core.record_application(conn, "jobstreet", job_id, row["cv_id"], "", "skipped",
-                                            skip_reason)
+                                            f"dealbreaker: {bad}")
                     conn.commit()
                 results.append({"job": job_id, "title": title, "result": "skipped"})
-            else:
-                print(f"\n[{i}/{len(queue)}] {title[:48]} — {company[:26]} "
-                      f"(skor {row['score']:.0f}, {row['cv_id']})")
-                browser, page = _open_page(pw, browser, args.cdp)
-                if page is None:
-                    print("   ↯ Chrome tetap tidak terjangkau, lowongan ini dilewati")
-                    results.append({"job": job_id, "title": title, "result": "conn_lost"})
-                else:
-                    try:
-                        info = jsa.run_flow(page, job_id, row, letter, screen,
-                                            submit=not args.dry_run, conn=conn)
-                    except Exception as exc:  # noqa: BLE001
-                        info = {"result": "error", "error": str(exc)[:120]}
-                    finally:
-                        try:
-                            page.close()
-                        except Exception:  # noqa: BLE001
-                            pass
+                continue
 
-                    print("   →", info.get("result"), info.get("resume", ""), "|",
-                          "jawaban:", info.get("answered", 0),
-                          "| belum:", len(info.get("unresolved") or []))
-                    for u in (info.get("unresolved") or [])[:3]:
-                        print("      ?", u[:100])
+            letter_file = core.COVERLETTER_DIR / f"jobstreet-{job_id}.md"
+            if not letter_file.exists():
+                letter_file = coverletter.generate(conn, profile, row)
+                conn.commit()
+            letter = core.letter_body(letter_file.read_text(encoding="utf-8")) if letter_file else ""
+            if not letter:
+                # tidak dicatat di DB: dicoba lagi di run berikutnya
+                print(f"\n- {title[:48]} — dilewati dulu (surat tidak bisa dibuat)")
+                results.append({"job": job_id, "title": title, "result": "no_letter"})
+                continue
 
-                    if not args.dry_run:
-                        core.record_application(
-                            conn, "jobstreet", job_id, row["cv_id"], str(letter_file),
-                            info.get("result", "unknown"), info.get("shot", ""),
-                        )
-                        if info.get("result") == "submitted":
-                            conn.execute(
-                                "UPDATE jobs SET status='applied' WHERE portal='jobstreet' AND job_id=?",
-                                (job_id,),
-                            )
-                        conn.commit()
-                    results.append({"job": job_id, "title": title, "result": info.get("result")})
-
-            if i < len(queue):
+            if attempts:
                 gap = random.randint(args.min_gap, args.max_gap)
                 print(f"   jeda {gap}s…")
                 time.sleep(gap)
+            attempts += 1
+            print(f"\n[{attempts}/{want}] {title[:48]} — {company[:26]} "
+                  f"(skor {row['score']:.0f}, {row['cv_id']})")
+            browser, page = _open_page(pw, browser, args.cdp)
+            if page is None:
+                stopped = "Chrome tidak terjangkau — buka start-chrome.bat"
+                results.append({"job": job_id, "title": title, "result": "conn_lost"})
+                break
+            info: dict = {}
+            try:
+                info = jsa.run_flow(page, job_id, row, letter, screen, submit=not args.dry_run)
+            except Exception as exc:  # noqa: BLE001
+                info = {"result": "error", "error": str(exc)[:120]}
+            finally:
+                if info.get("result") not in jsa.SESSION_RESULTS:   # login/captcha: tab dibiarkan
+                    try:
+                        page.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+
+            result = info.get("result", "unknown")
+            print("   →", result, info.get("resume", ""), "|",
+                  "jawaban:", info.get("answered", 0),
+                  "| belum:", len(info.get("unresolved") or []))
+            for u in (info.get("unresolved") or [])[:3]:
+                print("      ?", u[:100])
+            if info.get("error"):
+                print("      !", info["error"])
+            if info.get("after"):
+                print("      setelah klik Submit:", info["after"])
+            results.append({"job": job_id, "title": title, "result": result})
+
+            if result in jsa.SESSION_RESULTS:
+                stopped = ("sesi JobStreet habis — login ulang di tab yang terbuka"
+                           if result == "login_required"
+                           else "kena verifikasi Cloudflare — selesaikan di tab yang terbuka")
+                break
+            if not args.dry_run:
+                core.record_application(conn, "jobstreet", job_id, row["cv_id"], str(letter_file),
+                                        result, info.get("shot", ""))
+                if result == "submitted":
+                    conn.execute(
+                        "UPDATE jobs SET status='applied' WHERE portal='jobstreet' AND job_id=?",
+                        (job_id,),
+                    )
+                conn.commit()
 
     summary = {
         "submitted": sum(1 for r in results if r["result"] == "submitted"),
         "needs_review": sum(1 for r in results if r["result"] == "needs_review"),
+        "stopped": stopped,
         "other": sum(1 for r in results if r["result"] not in ("submitted", "needs_review")),
         "results": results,
     }
@@ -181,6 +211,9 @@ def main() -> int:
                                            encoding="utf-8")
     print("\n=== RINGKASAN ===")
     print(json.dumps({k: v for k, v in summary.items() if k != "results"}, indent=1))
+    if stopped:
+        print(f"\nBATCH BERHENTI: {stopped}, lalu jalankan lagi.")
+        return 2
     return 0
 
 
