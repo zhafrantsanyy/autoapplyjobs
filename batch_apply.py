@@ -157,7 +157,7 @@ def main() -> int:
                   f"(skor {row['score']:.0f}, {row['cv_id']})")
             browser, page = _open_page(pw, browser, args.cdp)
             if page is None:
-                stopped = "Chrome tidak terjangkau — buka start-chrome.bat"
+                stopped = "Chrome tidak terjangkau — buka Chrome bot dulu"
                 results.append({"job": job_id, "title": title, "result": "conn_lost"})
                 break
             info: dict = {}

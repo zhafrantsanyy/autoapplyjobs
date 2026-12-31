@@ -22,7 +22,6 @@ import re
 import random
 import sqlite3
 import time
-from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
@@ -30,7 +29,7 @@ import core
 import jobstreet_apply as jsa
 import matching
 
-HERE = Path(__file__).resolve().parent
+HERE = core.HERE
 DB = core.DB
 OUT = core.OUT
 CV_DIR = core.CV_DIR
@@ -811,7 +810,7 @@ def main() -> int:
     with sync_playwright() as pw:
         browser = pw.chromium.connect_over_cdp(args.cdp, timeout=20000)
         if not browser.contexts:
-            print("Chrome tidak punya context/tab — buka Chrome bot dulu (start-chrome.bat)")
+            print("Chrome tidak punya context/tab — buka Chrome bot dulu")
             return 1
         if args.probe is not None:
             return cmd_probe(browser, conn, args.probe, args.min_score)

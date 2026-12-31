@@ -29,7 +29,7 @@ async function api(path, body, raw) {
     body: raw ? body : JSON.stringify(body),
   };
   let res;
-  try { res = await fetch(path, opt); } catch { throw new Error("Dashboard tidak merespons. Pastikan jendela dashboard.bat masih terbuka."); }
+  try { res = await fetch(path, opt); } catch { throw new Error("Dashboard tidak merespons. Pastikan jendela hitam AutoApply masih terbuka."); }
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error(err.error || `Gagal (${res.status})`);

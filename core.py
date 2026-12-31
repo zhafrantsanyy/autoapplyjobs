@@ -19,14 +19,29 @@ from pathlib import Path
 
 import yaml
 
-HERE = Path(__file__).resolve().parent
+FROZEN = bool(getattr(sys, "frozen", False))      # True di aplikasi hasil PyInstaller
+# berkas program (template, tampilan dashboard)
+APP_DIR = Path(getattr(sys, "_MEIPASS", "")) if FROZEN else Path(__file__).resolve().parent
+
+
+def _user_dir() -> Path:
+    """Folder isian & data pengguna. Aplikasi terpasang menyimpannya di luar folder program,
+    supaya pembaruan tidak menghapusnya."""
+    if os.environ.get("AUTOAPPLY_HOME"):
+        return Path(os.environ["AUTOAPPLY_HOME"]).resolve()
+    if FROZEN:
+        return Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "AutoApply"
+    return APP_DIR
+
+
+HERE = _user_dir()
 DATA_DIR = HERE / "data"
 DB = DATA_DIR / "jobs.db"
 OUT = HERE / "out"
 CV_DIR = HERE / "cv"
 COVERLETTER_DIR = OUT / "coverletters"
 BRIEF_DIR = OUT / "briefs"
-TEMPLATE_DIR = HERE / "templates"
+TEMPLATE_DIR = APP_DIR / "templates"
 USER_FILES = ("profile.yaml", "screening.yaml", "config.yaml")
 
 DEFAULT_DAILY_LIMIT = 10
@@ -168,6 +183,7 @@ def load_yaml(path) -> dict:
 
 def ensure_user_files() -> None:
     """Buat file isian pribadi dari templates/ kalau belum ada (tidak pernah menimpa)."""
+    HERE.mkdir(parents=True, exist_ok=True)
     for name in USER_FILES:
         path = HERE / name
         if not path.exists() and (TEMPLATE_DIR / name).exists():

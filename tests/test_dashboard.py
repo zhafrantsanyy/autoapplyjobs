@@ -502,3 +502,28 @@ def test_http_approve_many_requires_every_job_queued(server, conn, monkeypatch):
     step = started[0][1][0]
     assert step.args == ("apply_linkedin.py", "--approve-many=1,2")
     assert step.id in dash_runner.APPLYING and step.stop == "gap"
+
+
+# ------------------------------------------------------------------ aplikasi terpasang
+def test_frozen_app_runs_steps_through_itself(monkeypatch):
+    assert dash_runner.command("score.py")[1:] == ["score.py"]
+    monkeypatch.setattr(core, "FROZEN", True)
+    assert dash_runner.command("score.py")[1:] == ["--run", "score.py"]
+
+
+def test_app_run_mode_only_accepts_known_scripts(monkeypatch, capsys):
+    import autoapply_app
+    monkeypatch.setattr(autoapply_app.importlib, "import_module", lambda _n: pytest.fail("tidak boleh dijalankan"))
+    assert autoapply_app.run_script("os.py", []) == 2
+
+
+def test_every_pipeline_script_has_main():
+    for name in dash_runner.SCRIPTS:
+        assert "\ndef main()" in (REPO / name).read_text(encoding="utf-8")
+
+
+def test_open_chrome_without_chrome_explains(monkeypatch):
+    monkeypatch.setattr(dashboard, "chrome_ready", lambda: False)
+    monkeypatch.setattr(dashboard, "chrome_path", lambda: None)
+    with pytest.raises(dashboard.ApiError, match="Chrome tidak ditemukan"):
+        dashboard.open_chrome()

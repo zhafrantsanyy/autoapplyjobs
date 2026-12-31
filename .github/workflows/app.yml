@@ -1,0 +1,66 @@
+name: Aplikasi Windows
+
+# Membangun installer, memasangnya, lalu mengujinya di Windows.
+# Rilis: push tag v1.2.3 → installer muncul di halaman Releases.
+on:
+  pull_request:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install dependencies
+        run: pip install -r requirements.txt -r requirements-dev.txt "pyinstaller>=6.10"
+      - name: Tes dashboard di Windows
+        run: pytest -q tests/test_dashboard.py tests/test_general_professions.py
+      - name: Bangun aplikasi
+        run: python packaging/build.py
+      - name: Bangun installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup --no-progress -y }
+          $version = if ($env:GITHUB_REF -like "refs/tags/v*") { $env:GITHUB_REF_NAME.Substring(1) } else { "0.0.${{ github.run_number }}" }
+          & $iscc "/DAppVersion=$version" packaging\autoapply.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Pasang dan uji seperti pengguna baru
+        shell: pwsh
+        run: |
+          Start-Process dist\AutoApply-Setup.exe -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES" -Wait
+          python packaging\smoke_test.py "$env:LOCALAPPDATA\Programs\AutoApply\AutoApply.exe"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AutoApply-Setup
+          path: dist/AutoApply-Setup.exe
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: AutoApply-Setup
+      - name: Buat rilis
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" AutoApply-Setup.exe --repo "$GITHUB_REPOSITORY" --title "AutoApply $GITHUB_REF_NAME" --generate-notes

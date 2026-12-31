@@ -13,11 +13,13 @@ import argparse
 import json
 import os
 import secrets
+import shutil
 import subprocess
 import sys
 import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import core
@@ -26,7 +28,7 @@ import dash_settings as settings
 import export_tracker
 from dash_runner import APPLYING, Runner, plan
 
-UI = core.HERE / "dashboard_ui"
+UI = core.APP_DIR / "dashboard_ui"
 STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
@@ -34,6 +36,8 @@ STATIC = {
 }
 CDP_URL = "http://127.0.0.1:9222/json/version"
 APP_ID = "autoapply-dashboard"
+LOGIN_PAGES = ("https://id.jobstreet.com", "https://www.linkedin.com/login")
+DEFAULT_PORT = 8765
 MAX_JSON = 1_000_000
 MAX_CV = 20_000_000
 # koneksi ke localhost tidak boleh lewat proxy sistem
@@ -54,15 +58,31 @@ def chrome_ready() -> bool:
         return False
 
 
+def chrome_path() -> str | None:
+    """Lokasi Google Chrome di laptop ini."""
+    if os.name != "nt":
+        return shutil.which("google-chrome") or shutil.which("chromium")
+    for var in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
+        exe = Path(os.environ.get(var) or "") / "Google" / "Chrome" / "Application" / "chrome.exe"
+        if os.environ.get(var) and exe.is_file():
+            return str(exe)
+    return None
+
+
 def open_chrome() -> str:
+    """Buka Chrome khusus bot (profil & port sama dengan start-chrome.bat) + halaman login."""
     if chrome_ready():
         return "Chrome bot sudah terbuka"
-    if os.name != "nt":
-        raise ApiError(409, "Tombol ini hanya untuk Windows. Buka Chrome dengan "
-                            "--remote-debugging-port=9222 dan profil terpisah.")
-    subprocess.Popen(["cmd", "/c", "start-chrome.bat"], cwd=str(core.HERE),
-                     creationflags=subprocess.CREATE_NEW_CONSOLE)
-    return "Membuka Chrome bot. Login JobStreet dan LinkedIn di jendela itu"
+    exe = chrome_path()
+    if exe is None:
+        raise ApiError(409, "Google Chrome tidak ditemukan. Pasang Chrome dulu, lalu coba lagi.")
+    # lepas dari jendela dashboard: menutup dashboard tidak ikut menutup Chrome
+    detach = ({"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP}
+              if os.name == "nt" else {"start_new_session": True})
+    subprocess.Popen([exe, "--remote-debugging-port=9222", "--no-first-run", "--no-default-browser-check",
+                      f"--user-data-dir={Path.home() / 'chrome-jobapply'}", *LOGIN_PAGES],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **detach)
+    return "Chrome bot dibuka. Login JobStreet dan LinkedIn di jendela itu, lalu biarkan terbuka"
 
 
 class Server(ThreadingHTTPServer):
@@ -331,20 +351,25 @@ def _already_running(url: str) -> bool:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Dashboard lokal AutoApply")
-    ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--port", type=int, help=f"default {DEFAULT_PORT}, atau port berikutnya yang kosong")
     ap.add_argument("--no-browser", action="store_true", help="jangan buka browser otomatis")
     args = ap.parse_args()
 
-    url = f"http://127.0.0.1:{args.port}"
-    try:
-        server = Server(args.port)
-    except OSError as exc:
-        if _already_running(url):
-            print(f"Dashboard sudah berjalan di {url}")
-            if not args.no_browser:
-                webbrowser.open(url)
-            return 0
-        print(f"Port {args.port} tidak bisa dipakai ({exc}). Coba: dashboard.py --port 8766", file=sys.stderr)
+    server, error = None, None
+    for port in [args.port] if args.port else range(DEFAULT_PORT, DEFAULT_PORT + 10):
+        url = f"http://127.0.0.1:{port}"
+        try:
+            server = Server(port)
+            break
+        except OSError as exc:
+            if _already_running(url):
+                print(f"Dashboard sudah berjalan di {url}")
+                if not args.no_browser:
+                    webbrowser.open(url)
+                return 0
+            error = exc
+    if server is None:
+        print(f"Port {port} tidak bisa dipakai ({error}). Coba port lain dengan --port", file=sys.stderr)
         return 1
 
     core.ensure_out_dirs()

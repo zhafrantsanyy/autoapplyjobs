@@ -45,3 +45,8 @@ Thumbs.db
 
 # backup konfigurasi / database dari quickstart & migrasi
 *.bak-*
+
+# hasil build aplikasi
+/build/
+/dist/
+*.spec

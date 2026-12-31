@@ -54,6 +54,16 @@ DRY_RUN = Step("dry_run", "Uji coba isi 1 formulir tanpa mengirim",
 APPLYING = ("batch_apply", "linkedin_queue", "approve")
 
 
+# skrip yang boleh dijalankan lewat `AutoApply.exe --run` (dipakai autoapply_app.py)
+SCRIPTS = frozenset(s.args[0] for s in (*PIPELINE, CV_SCAN, DRY_RUN))
+
+
+def command(script: str) -> list[str]:
+    """Awal perintah untuk satu skrip. Aplikasi terpasang tidak punya python.exe,
+    jadi skrip dijalankan oleh aplikasinya sendiri."""
+    return [sys.executable, "--run", script] if core.FROZEN else [sys.executable, script]
+
+
 def _with_portals(steps: tuple[Step, ...], cfg: dict) -> list[Step]:
     """Langkah pencarian mengikuti portal yang aktif di config.yaml."""
     portals = [p for p in cfg.get("portals") or ["linkedin"] if p != "jobstreet"]
@@ -206,7 +216,7 @@ class Runner:
         group = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
                  else {"start_new_session": True})
         proc = subprocess.Popen(
-            [sys.executable, *step.args], cwd=str(core.HERE), env=env, stdin=subprocess.DEVNULL,
+            [*command(step.args[0]), *step.args[1:]], cwd=str(core.HERE), env=env, stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace", **group)
         with self._lock:
             self._proc, self._step, self._last_line = proc, step, ""
