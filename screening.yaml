@@ -1,0 +1,207 @@
+# Aturan jawab pertanyaan screening JobStreet / LinkedIn.
+#
+# WAJIB DIEDIT:
+#   - expected_salary_text, years_experience_text, qualification_text (baris di bawah)
+#   - gaji di beberapa rule (cari "10000000" → ganti angka sesuai maumu)
+#   - "^school" → nama universitasmu
+#   - "current company" / "current title" / "current location" di bagian bawah
+#
+# Prinsip: pertanyaan yang tidak cocok dengan aturan mana pun = STOP, tidak ditebak.
+# Pola ditulis regex, dicocokkan case-insensitive ke teks pertanyaan (ID + EN).
+#
+# PERINGATAN: positive_fallback: true artinya pertanyaan pengalaman Ya/Tidak
+# yang tidak dikenal akan dijawab "Ya". Kalau kamu tidak mau mengklaim
+# pengalaman yang belum tentu kamu punya, ubah jadi false.
+
+default_action: stop
+positive_fallback: true
+
+expected_salary_text: "Rp 8 million"       # ganti sesuai maumu
+years_experience_text: "2 years"           # ganti sesuai pengalamanmu
+qualification_text: "Bachelor Degree (S1)"
+
+rules:
+  # ---- profil LinkedIn (muncul saat Easy Apply meminta update profil)
+  - match: "^headline$|linkedin headline|profile headline"
+    value: "GANTI: headline LinkedIn kamu (mis. Digital Marketing & AI Operations)"
+  - match: "^summary$|profile summary|professional summary"
+    value: "GANTI: ringkasan profil 2-3 kalimat — pengalaman, keahlian utama, domisili, dan ketersediaan kerja."
+  - match: "linkedin url|linkedin profile|linkedin link"
+    value: "https://www.linkedin.com/in/USERNAME"
+  - match: "github url|github profile|github link"
+    value: "https://github.com/USERNAME"
+  - match: "portfolio url|website url|personal website"
+    value: "https://example.com"
+  - match: "describe your relevant experience in one concise sentence|relevant experience in one"
+    value: "GANTI: satu kalimat tentang pengalaman paling relevan kamu."
+  - match: "how many typos|typos and errors"
+    value: "2"
+  - match: "who referred you|referred you to this position|how did you hear about"
+    value: "LinkedIn"
+  - match: "last salary received|current salary|gaji terakhir|gaji saat ini"
+    value: "IDR 10000000 per month"
+  - match: "how soon are you able to join|kapan bisa mulai|available to start|notice period"
+    value: "Immediately, within 2 weeks"
+  - match: "experience in team management|team management|manage a team|manajemen tim"
+    value: "Yes"
+  - match: "start immediately|can you start|bisa mulai (segera|cepat)|mulai secepatnya|segera bergabung"
+    value: "Yes"
+  - match: "experience with rpa|rpa platform"
+    value: "Yes — workflow automation with n8n, webhooks and API integrations."
+  - match: "expected monthly base salary.*sgd|salary.*in sgd"
+    value: "7000"
+  - match: "beherrschen sie englisch|how well do you (speak|master) english|english proficiency"
+    value: "Fluent"
+  - match: "wie viele jahre erfahrung|how many years of experience"
+    value: "3"
+  - match: "shipped an llm|llm or ml system"
+    value: "Yes"
+  # ---- gaji (LinkedIn minta angka mentah, JobStreet minta teks "Rp 10 Jt")
+  - match: "communicating and presenting to clients|presenting to clients"
+    value: "Yes"
+  - match: "ai usecase in production|implement ai usecase|ai use case in production"
+    value: "Yes"
+  - match: "managed a paid media budget|paid media budget|run paid campaigns|tracked paid leads|performance-driven marketing strategies"
+    value: "Yes"
+  - match: "work fully on-site|fully on-site|able to work fully|work on-site"
+    value: "Yes"
+  - match: "legally authorized to work|authorized to work in"
+    value: "Yes"
+  - match: "^school"
+    value: "NAMA UNIVERSITASMU"          # WAJIB DIGANTI
+  - match: "^degree"
+    value: "Bachelor's Degree"
+  - match: "^discipline"
+    value: "Business"
+  - match: "presently employed by any company within|booking holdings|currently employed by"
+    value: "No"
+  - match: "how you know the employee|how do you know the employee|indicate how you know"
+    value: "N/A"
+  - match: "background check|pemeriksaan latar belakang|screening kesehatan|medical check"
+    value: "Yes"
+  - match: "personal relationship with|hubungan pribadi dengan"
+    value: "No"
+  - match: "employee's name|employee.s name|nama karyawan"
+    value: "N/A"
+  - match: "which country/region are you currently based|negara mana.*berada|current country"
+    value: "Indonesia"
+  - match: "desired salary|gaji yang diinginkan"
+    value: "10000000"
+  - match: "referred by|direkomendasikan oleh|referensi"
+    value: "N/A"
+  - match: "website,? blog or portfolio|portfolio|portofolio|website"
+    value: "N/A"
+  - match: "english profiency|profiency|english proficiency"
+    value: "Advanced"
+  - match: "how do you know about|how did you hear|tahu (lowongan|tentang) ini dari"
+    value: "LinkedIn"
+  - match: "willing to be based|bersedia ditempatkan|assigned region|relocat"
+    value: "Yes"
+  - match: "take home pay|salary expectation|ekspektasi (gaji|take home)"
+    value: "10000000"
+  - match: "current monthly (gross )?salary|current monthly salary|current salary|gaji (saat ini|sekarang)|penghasilan saat ini"
+    value: "10000000"
+
+  - match: "expected monthly gross salary|expected (monthly )?(basic )?salary|ekspektasi gaji|gaji yang (kamu )?(inginkan|diharapkan)|berapa gaji|gaji bulanan|penghasilan yang"
+    value: salary
+
+  # ---- lama pengalaman (butuh konteks tahun; "pengalaman dalam X" adalah Ya/Tidak)
+  - match: "how many years|berapa tahun|years?.{0,60}experience|lama pengalaman|pengalaman kerja|pengalaman di bidang"
+    value: experience
+
+  # ---- pendidikan / kualifikasi
+  # bentuk pertanyaan Ya/Tidak soal gelar ("Apakah kamu memiliki Gelar S1?")
+  - match: "(apakah (kamu|anda)|do you|are you|have you).*(gelar|sarjana|s-?1|degree|bachelor|diploma)"
+    value: "Yes"
+  - match: "qualification|kualifikasi|pendidikan terakhir|latar belakang pendidikan|ijazah|gelar|sarjana|\\bs-?1\\b"
+    value: qualification
+
+  # ---- tool & skill (jawab Yes karena memang dipakai di CV)
+  - match: "search engine marketing|\\bsem\\b"
+    value: "Yes"
+  - match: "meta ads|meta advertising|periklanan meta|iklan meta|facebook ads|ads manager"
+    value: "Yes"
+  - match: "google ads|adwords|sem rush|semrush|ahrefs"
+    value: "Yes"
+  - match: "\\bseo\\b|search engine optimi[sz]ation"
+    value: "Yes"
+  - match: "n8n|automation|otomasi|workflow"
+    value: "Yes"
+  - match: "power ?bi|tableau|looker|google analytics|ga4"
+    value: "Yes"
+  # user: pernah berjualan, tapi bukan peran utama → jawab Ya
+  - match: "pengalaman (dalam |di bidang )?penjualan|sales experience|berpengalaman dalam penjualan"
+    value: "Yes"
+  # user konfirmasi: pernah pakai Agentic AI & CapCut
+  - match: "agentic ai|ai agent|autonomous agent"
+    value: "Yes"
+  - match: "capcut"
+    value: "Yes"
+  - match: "infrastructure deployment|deployment experience|deploy(ing)? (to|on) (server|cloud|vps)"
+    value: "Yes"
+  - match: "ladder logic|ladder diagram|\\bplc\\b|hmi|scada"
+    value: "Yes"
+  - match: "skematik|schematic"
+    value: "Yes"
+  - match: "merchandising|merchandise"
+    value: "Yes"
+  # --- konfirmasi user (default yang disetujui)
+  - match: "perencanaan konten|content planning|content plan"
+    value: "Yes"
+  - match: "operasional toko|toko ritel|retail store|store operations"
+    value: "No"
+  - match: "sales strategy|strategi penjualan|sales planning|perencanaan penjualan"
+    value: "Yes"
+  - match: "competitor analysis|analisis kompetitor|competitive analysis"
+    value: "Yes"
+  - match: "social media strategy|strategi media sosial|content production|produksi konten"
+    value: "Yes"
+  - match: "search ads 360|\\bsa360\\b"
+    value: "No"
+
+  # ---- bahasa
+  - match: "proficiency in indonesian|bahasa indonesia|indonesian (skill|proficiency)"
+    value: "Native"
+  - match: "proficiency in english|level of proficiency in english"
+    value: "Advanced"
+  - match: "commut|perjalanan ke kantor|jarak ke kantor"
+    value: "Yes"
+  - match: "consent|acknowledge and consent|privacy|kebijakan privasi"
+    value: "Yes"
+  - match: "hardware|sensor|\\biot\\b|microcontroller"
+    value: "Yes"
+  - match: "rate your english|english (skill|proficiency)|kemampuan bahasa inggris|english level|bahasa inggris(mu|ku|nya)?|menilai kemampuan bahasa"
+    value: "Advanced"
+
+  # ---- identitas kerja saat ini (WAJIB DIGANTI)
+  - match: "current company|perusahaan saat ini|nama perusahaan(?!.*notice)"
+    value: "NAMA PERUSAHAAN SEKARANG"
+  - match: "current (job )?title|jabatan saat ini|posisi saat ini"
+    value: "JABATAN SEKARANG"
+
+  - match: "current location|lokasi (kamu|anda|saat ini)|domisili|where are you (based|located)|tempat tinggal"
+    value: "Jakarta, Indonesia"          # ganti kotamu
+
+  # ---- hak kerja
+  - match: "right to work|hak untuk bekerja|hakmu bekerja|hak bekerja|warga negara|citizen|permanent resident"
+    value: "Indonesian citizen"
+  - match: "relocat|bersedia (ditempatkan|dipindah|relokasi|berpindah)|penempatan di luar|luar (kota|daerah)|pindah lokasi"
+    value: "Yes"
+  - match: "\\bwfo\\b|work from office|kerja (di kantor|dari kantor)|onsite"
+    value: "Yes"
+  - match: "lembur|luar jam kerja|overtime|akhir pekan|weekend|shift|available to travel|bersedia (untuk )?(dinas|perjalanan)|perjalanan dinas|business trip"
+    value: "Yes"
+  - match: "memberi tahu perusahaan|give your current employer|how much notice|notice period|\\bnotice\\b"
+    value: "1 month"
+  - match: "availabilit(y|ies) (to|for) start|available to start|kapan (bisa|dapat) mulai|waktu bergabung|segera bergabung"
+    value: "Immediately"
+  - match: "willing to work (on[- ]site|hybrid|remote)|bersedia (bekerja|kerja) (di kantor|onsite|hybrid|wfh)"
+    value: "Yes"
+
+# Topik yang TIDAK boleh dijawab otomatis walau polanya cocok
+blocked_topics:
+  - "willing to take a pay cut"
+  - "do you have a car"
+  - "driver's license"
+  - "sim a|sim c"
+  - "expected salary range minimum and maximum"

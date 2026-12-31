@@ -1,0 +1,69 @@
+# AutoApply — konfigurasi
+# Fokus: JobStreet + LinkedIn.
+# - linkedin  : dipanen lewat guest API (requests), tidak butuh login
+# - jobstreet : dipanen lewat Chromium (jobstreet_browser.py) karena Cloudflare;
+#               butuh JOBSTREET_PROXY berisi IP residensial/mobile
+portals:
+  - linkedin
+
+browser_portals:
+  - jobstreet
+
+# Kriteria pencarian — sesuai 4 CV (AI automation, AI engineer, SEO, marketing)
+keywords:
+  - "AI automation"
+  - "AI engineer"
+  - "automation engineer"
+  - "SEO"
+  - "SEO specialist"
+  - "digital marketing"
+  - "performance marketing"
+  - "growth marketing"
+  - "digital marketing manager"
+  - "e-commerce"
+  - "CRM"
+  - "content marketing"
+  - "social media specialist"
+  - "PPC marketing"
+  - "google ads"
+  - "marketing analytics"
+  - "AI content"
+  - "robotic process automation"
+  - "marketing automation"
+  - "AI marketing"
+  - "LLM"
+  - "prompt engineer"
+  - "SEO content writer"
+  - "growth analyst"
+  - "social media"
+  - "content creator"
+  - "copywriter"
+  - "data analyst"
+  - "business analyst"
+  - "product manager"
+  - "machine learning"
+  - "data scientist"
+  - "web developer"
+  - "frontend developer"
+  - "graphic designer"
+  - "digital marketing specialist"
+  - "online marketing"
+  - "marketplace"
+
+location: "Indonesia"        # linkedin: param location
+max_pages: 1
+max_pages_linkedin: 1        # guest API gampang 429, jangan agresif
+jobstreet_pages: 1
+
+# Filter awal (dipakai scoring, bukan pembuangan final)
+must_include_title: []
+exclude_title:               # dibuang saat discovery
+  - intern
+  - magang
+  - freelance
+  - commission only
+  - part-time
+  - fresh graduate
+
+# Batas lamaran otomatis per 24 jam (proteksi akun)
+daily_apply_limit: 50

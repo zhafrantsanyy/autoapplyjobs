@@ -1,0 +1,16 @@
+BACA DULU — ringkasan 6 langkah
+
+1. Double-click setup.bat  (install kebutuhan, sekali saja)
+2. Edit profile.yaml        (nama, email, skill, posisi yang dicari)
+3. Edit screening.yaml      (gaji, universitas, perusahaan sekarang)
+4. Taruh file PDF CV kamu di folder cv\
+5. Double-click start-chrome.bat  → login JobStreet + LinkedIn di jendela Chrome itu
+6. Double-click jalan.bat
+
+Detail lengkap + cara atasi masalah ada di README.md (buka dengan Notepad).
+
+Penting:
+- Jendela Chrome dari start-chrome.bat harus tetap terbuka selama bot jalan.
+- LinkedIn tidak dikirim otomatis: bot berhenti di halaman Review, kamu yang
+  putuskan lewat perintah --approve (lihat README.md bagian 8).
+- Mulai dengan batas harian kecil (daily_apply_limit di config.yaml).

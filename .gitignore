@@ -1,0 +1,31 @@
+# --- runtime / data pribadi (JANGAN di-commit)
+data/
+*.db
+*.db-journal
+
+# hasil: surat lamaran, screenshot bukti, brief, tracker
+out/*
+!out/briefs/
+out/briefs/*
+!out/briefs/README.txt
+
+# CV kamu (PDF) — taruh di lokal saja
+cv/*
+!cv/README.txt
+
+# environment & rahasia
+.venv/
+venv/
+__pycache__/
+*.pyc
+.env
+*.env
+secrets/
+google-oauth-token.json
+google-auth-state.json
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

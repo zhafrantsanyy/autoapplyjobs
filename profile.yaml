@@ -1,0 +1,64 @@
+# ============================================================
+#  PROFIL PELAMAR — WAJIB DIISI SEBELUM JALAN
+#  Semua nilai di bawah contoh. Ganti dengan data asli kamu.
+# ============================================================
+
+nama: "Nama Lengkap Kamu"
+email: "emailkamu@gmail.com"
+telepon: "+62 8xx xxxx xxxx"
+cv_dir: "cv"                 # folder tempat taruh PDF CV (jangan diubah)
+
+# Posisi yang kamu incar — dipakai untuk skor & keyword pencarian
+target_roles:
+  - ai automation
+  - automation engineer
+  - ai engineer
+  - solutions engineer
+  - seo specialist
+  - digital marketing
+  - performance marketing
+  - growth marketing
+  - marketing operations
+
+tahun_pengalaman: 2          # GANTI dengan pengalaman kerjamu
+level: "mid"                 # junior | mid | senior
+
+# Skill kamu (kata kunci yang ada di CV). Makin sesuai CV, makin bagus skornya.
+skills:
+  - python
+  - sql
+  - seo
+  - google analytics
+  - google ads
+  - meta ads
+  - content marketing
+  - marketing automation
+  - api
+  - excel
+
+lokasi_diterima:
+  - jakarta
+  - bekasi
+  - depok
+  - tangerang
+  - bogor
+  - bandung
+  - remote
+  - indonesia
+
+gaji_minimum: 0
+
+# Kata di judul lowongan yang bikin lowongan langsung dilewati
+dealbreaker:
+  - "intern"
+  - "magang"
+  - "commission only"
+  - "unpaid"
+  - "freelance"
+  - "part-time"
+  - "fresh graduate"
+  - "entry level"
+  - "5+ years"
+  - "7+ years"
+  - "10+ years"
+  - "mandarin"
