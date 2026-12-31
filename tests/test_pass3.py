@@ -240,5 +240,7 @@ def test_harden_file(tmp_path):
     p = tmp_path / "x.txt"
     p.write_text("secret")
     core.harden_file(p)
-    assert stat.S_IMODE(os.stat(p).st_mode) == 0o600
+    assert p.read_text() == "secret"
+    if os.name == "posix":      # Windows tidak punya bit izin 0600
+        assert stat.S_IMODE(os.stat(p).st_mode) == 0o600
     core.harden_file(tmp_path / "missing.txt")  # tidak error
