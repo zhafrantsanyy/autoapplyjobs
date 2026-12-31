@@ -10,6 +10,7 @@ import yaml
 import core
 import followup
 import housekeeping
+import jobstreet_apply as jsa
 import notify
 import quickstart
 import tailor
@@ -39,7 +40,8 @@ def _quick_answers() -> dict:
         "current_location": "Bandung, Indonesia",
         "qualification": "Bachelor Degree (S1)",
         "salary_text": "Rp 12 million",
-        "salary_number": "12000000",
+        "current_salary": "Rp 9 million",
+        "major": "Manajemen",
         "linkedin_url": "https://www.linkedin.com/in/budi",
         "github_url": "",
         "portfolio_url": "",
@@ -71,7 +73,9 @@ def test_quickstart_apply_answers_clears_all_placeholders():
     assert "USERNAME" not in new_s
     assert "NAMA PERUSAHAAN SEKARANG" not in new_s
     values = [str(r.get("value")) for r in s["rules"]]
-    assert "12000000" in values
+    assert "Manajemen" in values and "Bandung, Indonesia" in values
+    assert jsa.match_rule("What is your desired salary?", s) == "Rp 12 million"
+    assert jsa.match_rule("Berapa gaji kamu saat ini?", s) == "Rp 9 million"
     assert "Universitas Indonesia" in values
     assert "PT Maju Jaya" in values
     assert "budi@example.id" not in new_s  # email pribadi tidak bocor ke screening

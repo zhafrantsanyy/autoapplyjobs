@@ -190,7 +190,8 @@ def test_jobstreet_select_and_checkbox_handlers(monkeypatch):
                     {"kind": "select", "id": "q1", "question": "Are you willing to work onsite?",
                      "options": ["Ya", "Tidak"]},
                     {"kind": "checkbox", "id": "ID_Q_1_V_1",
-                     "question": "Which Microsoft Office products can you use?", "options": []},
+                     "question": "Which Microsoft Office products can you use?",
+                     "options": ["Word", "Excel", "None of these"]},
                 ])
             self.args.append(arg)
             return "clicked:1"
@@ -219,7 +220,7 @@ def test_jobstreet_select_and_checkbox_handlers(monkeypatch):
     answered, unresolved = jsa.answer_questions(page, screen, job_id="j9")
     assert answered == 2 and unresolved == []
     assert page.selects and page.selects[0][1] == "Ya"
-    assert page.args and page.args[0][2] == "all" and page.args[0][3] == "no"
+    assert page.args == [["ID_Q_1_V_1", ["None of these"]]]
     assert all(e["job_id"] == "j9" for e in logs)
 
 

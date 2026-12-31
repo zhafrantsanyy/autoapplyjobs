@@ -137,14 +137,17 @@ def fill_screen_text(text: str, answers: dict) -> str:
         "NAMA UNIVERSITASMU": answers.get("university") or "N/A",
         "NAMA PERUSAHAAN SEKARANG": answers.get("current_company") or "N/A",
         "JABATAN SEKARANG": answers.get("current_title") or "N/A",
-        "Jakarta, Indonesia": answers.get("current_location") or "Jakarta, Indonesia",
+        "GANTI: jurusan kuliah": answers.get("major") or "N/A",
+        "GANTI: kota domisili, mis. Jakarta, Indonesia":
+            answers.get("current_location") or "Jakarta, Indonesia",
     }
     out = text
     for old, new in repl.items():
         if old in out and new:
             out = out.replace(old, _esc(new))
 
-    salary_num = str(answers.get("salary_number") or "").strip()
+    # file lama masih menulis angka gaji langsung di beberapa aturan
+    salary_num = core.salary_digits(str(answers.get("salary_text") or ""))
     if salary_num:
         lines = []
         for line in out.splitlines():
@@ -163,6 +166,8 @@ def fill_screen_text(text: str, answers: dict) -> str:
         out = _replace_scalar(out, "expected_salary_text", str(answers["salary_text"]).strip())
     if answers.get("qualification"):
         out = _replace_scalar(out, "qualification_text", str(answers["qualification"]).strip())
+    if answers.get("current_salary"):
+        out = _replace_scalar(out, "current_salary_text", str(answers["current_salary"]).strip())
     return out
 
 
@@ -215,12 +220,13 @@ def _prompt_answers() -> dict:
     a["summary"] = _ask("Ringkasan profil 2-3 kalimat", "")
     a["relevant_experience"] = _ask("Satu kalimat pengalaman paling relevan", a.get("summary", ""))
     a["university"] = _ask("Nama universitas", "")
+    a["major"] = _ask("Jurusan kuliah", "")
     a["current_company"] = _ask("Perusahaan saat ini (N/A kalau tidak ada)", "N/A")
     a["current_title"] = _ask("Jabatan saat ini (N/A kalau tidak ada)", "N/A")
     a["current_location"] = _ask("Kota domisili", "Jakarta, Indonesia")
     a["qualification"] = _ask("Pendidikan terakhir", "Bachelor Degree (S1)")
     a["salary_text"] = _ask("Ekspektasi gaji (teks, mis. Rp 10 million)", "Rp 10 million")
-    a["salary_number"] = _ask("Ekspektasi gaji (angka penuh, mis. 10000000)", "10000000")
+    a["current_salary"] = _ask("Gaji saat ini/terakhir (kosongkan = bot berhenti kalau ditanya)", "")
     a["linkedin_url"] = _ask("URL LinkedIn (kosongkan = N/A)", "")
     a["github_url"] = _ask("URL GitHub (kosongkan = N/A)", "")
     a["portfolio_url"] = _ask("URL portfolio/website (kosongkan = N/A)", "")

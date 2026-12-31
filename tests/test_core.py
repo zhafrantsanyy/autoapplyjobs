@@ -115,20 +115,18 @@ def test_quota_counts_all_portals(tmp_path):
     assert core.daily_cap({"daily_apply_limit": 0}) == 0
 
 
-def test_cv_tokens_from_db(tmp_path):
-    conn = core.connect(tmp_path / "jobs.db")
-    conn.execute(
-        "INSERT INTO cvs (cv_key, path, label, roles, skills) VALUES (?,?,?,?,?)",
-        ("cv-ai-automation.pdf", "/x", "AI Automation", "[]", "[]"),
-    )
-    conn.commit()
-    tokens = core.cv_tokens(conn, "cv-ai-automation.pdf")
-    lows = [t.lower() for t in tokens]
-    assert "cv-ai-automation.pdf" in lows
-    assert "ai automation" in lows
-    assert "ai-automation" in lows
-    assert "cv_tokens" == "cv_tokens"  # sanity
-    assert core.cv_tokens(None, "my-cv.pdf")[0] == "my-cv.pdf"
+def test_cv_matches_whole_file_name_only():
+    assert core.cv_matches("cv-marketing.pdf", "cv-marketing.pdf")
+    assert core.cv_matches("cv-marketing.pdf", "CV_Marketing.pdf\nAdded 3 days ago")
+    assert core.cv_matches("cv-marketing.pdf", "Select resume cv-marketing.pdf")
+    assert core.cv_matches("cv-marketing.pdf", "cv marketing")
+    assert core.cv_matches("resume.pdf", "Select resume resume.pdf")
+    # CV lain yang namanya memuat kata yang sama tidak boleh terpilih
+    assert not core.cv_matches("cv-marketing.pdf", "cv-digital-marketing.pdf")
+    assert not core.cv_matches("marketing.pdf", "cv-marketing.pdf")
+    assert not core.cv_matches("cv-seo.pdf", "cv-seo.pdf.docx")
+    assert not core.cv_matches("cv-marketing.pdf", "Marketing")
+    assert not core.cv_matches("", "cv.pdf")
 
 
 def test_validate_setup_detects_placeholders_and_clean_passes():

@@ -55,6 +55,7 @@ autoapply/
 ├─ jobstreet_cdp.py     ← cari lowongan JobStreet
 ├─ jobstreet_detail.py  ← ambil deskripsi lowongan JobStreet
 ├─ score.py             ← nilai lowongan & pilih CV terbaik
+├─ matching.py          ← cocokkan jawaban ke opsi/kolom formulir
 ├─ coverletter.py       ← buat surat lamaran per lowongan
 ├─ batch_apply.py       ← lamar otomatis di JobStreet
 ├─ apply_linkedin.py    ← lamar LinkedIn (Easy Apply, dengan approval)
@@ -132,7 +133,7 @@ skills:                # skill kamu, makin sesuai CV makin bagus skornya
   - seo
   - google ads
 
-lokasi_diterima:       # kota yang kamu mau
+lokasi_diterima:       # kota yang kamu mau; di luar ini DILEWATI (kecuali remote)
   - jakarta
   - remote
 
@@ -140,6 +141,14 @@ dealbreaker:           # kata di JUDUL lowongan → langsung dilewati
   - "intern"
   - "magang"
 ```
+
+Tentang `lokasi_diterima`: lowongan di luar daftar otomatis dilewati. Menulis
+`indonesia` di samping nama kota hanya meloloskan lowongan yang lokasinya tertulis
+"Indonesia" saja; kalau `indonesia` satu-satunya isi daftar, semua kota diterima.
+Set `filter_lokasi: false` untuk mematikan filter ini.
+
+`skills` dan `target_roles` juga menentukan apa yang boleh diklaim bot saat screening
+(lihat bagian 6), jadi isi hanya yang benar-benar kamu kuasai.
 
 Opsional: `salary_min_idr` (atau `gaji_minimum`) untuk melewati lowongan yang
 gajinya jelas di bawah minimum (yang gajinya tidak diketahui tetap lolos),
@@ -163,7 +172,9 @@ Ini aturan untuk menjawab pertanyaan yang muncul saat melamar
 | `expected_salary_text` | ekspektasi gaji, mis. `"Rp 10 million"` |
 | `years_experience_text` | pengalaman kerja, mis. `"2 years"` |
 | `qualification_text` | pendidikan terakhir, mis. `"Bachelor Degree (S1)"` |
-| `value: "10000000"` (beberapa baris) | angka gaji yang kamu mau (dalam rupiah penuh) |
+| `current_salary_text` | gaji saat ini/terakhir (kosong = bot berhenti kalau ditanya) |
+| `skill_years` | lama pengalaman per skill, mis. `seo: 2` (opsional) |
+| `GANTI: jurusan kuliah` | jurusanmu |
 | `- match: "^school"` → `value:` | nama universitasmu |
 | `current company` → `value:` | nama perusahaan kamu sekarang |
 | `current title` → `value:` | jabatan kamu sekarang |
@@ -182,6 +193,12 @@ Ini aturan untuk menjawab pertanyaan yang muncul saat melamar
   (tidak pernah di-fallback), mis. pertanyaan EEO/data pribadi (agama, gender,
   tanggal lahir, disabilitas, KTP/NPWP, sponsorship visa), SIM, gaji yang
   dipotong. Tambah pola lain di sini kalau perlu.
+- Klaim skill (`value: "skill:seo"`) dijawab "Yes" **hanya** kalau skill itu ada di
+  `profile.yaml`. "Berapa tahun pengalaman X" juga berhenti kalau X tidak ada di
+  `skill_years`, `skills`, maupun `target_roles`.
+- Pertanyaan centang ("tools apa yang kamu kuasai?") hanya mencentang yang ada di
+  profilmu, tidak pernah semuanya.
+- Jawaban dicocokkan per kata utuh; opsi yang ambigu membuat bot berhenti.
 - `positive_fallback` sekarang default **`false`**. Kalau diubah `true`,
   pertanyaan Ya/Tidak yang tidak dikenal akan dijawab "Ya" — ini bisa
   mengklaim pengalaman yang belum tentu kamu punya. Biarkan `false` kalau ragu.
@@ -270,9 +287,18 @@ lengkap (tidak submit apa pun; hanya melihat antrean & mengisi formulir).
 Untuk melamar sungguhan, preflight tetap wajib lolos.
 
 Setelah `batch_apply.py`, `needs_review` berarti bot menemukan pertanyaan yang
-belum ada aturannya (lihat `out/questions.jsonl` + screenshot) — tambahkan
-aturannya di `screening.yaml`. Lowongan yang gagal teknis bisa dicoba ulang
-dengan `batch_apply.py --retry-failed`.
+belum ada aturannya (lihat `out/questions.jsonl` + screenshot). Tambahkan
+aturannya di `screening.yaml`, lalu jalankan lagi: lowongan itu otomatis dicoba
+sekali lagi setiap kali `screening.yaml`/`profile.yaml` berubah (atau paksa dengan
+`--retry-review`). Yang gagal teknis dicoba ulang dengan `--retry-failed`.
+
+`submitted` hanya dicatat kalau halaman benar-benar menyatakan lamaran terkirim.
+Selain itu statusnya `submit_unconfirmed`: tombol Submit sudah diklik tapi tidak ada
+bukti. Lamaran ini dihitung ke kuota dan **tidak pernah** diulang otomatis supaya
+tidak melamar dua kali; cek di riwayat lamaran JobStreet/LinkedIn.
+
+Kalau sesi login habis, muncul captcha, atau Chrome mati, batch berhenti dan tab
+dibiarkan terbuka. Lowongan yang belum diproses tidak ditandai apa pun.
 
 ### Mengirim lamaran LinkedIn
 
@@ -286,14 +312,15 @@ LinkedIn **tidak** dikirim otomatis. Bot menyiapkan sampai halaman Review
 
 - Tab Chrome untuk lowongan yang siap di-approve (`queued`) dibiarkan terbuka.
 - Lowongan `needs_review` juga meninggalkan tab terbuka supaya bisa dijawab manual;
-  setelah aturan ditambah, `--queue` berikutnya otomatis mencoba ulang
-  (baris `needs_review` diganti hasil terbaru, tidak menumpuk).
+  setelah aturan/profil diubah, `--queue` berikutnya otomatis mencoba ulang. Tanpa
+  perubahan, antrean lanjut ke lowongan lain (paksa ulang dengan `--retry-review`;
+  yang `failed` dengan `--retry-failed`).
 - `--approve` menolak kalau lowongan sudah pernah terkirim / `submit_unconfirmed`
   atau kuota harian habis. Kalau tab Review hilang, antrean `queued` di-reset ke
   `needs_review` agar bisa di-queue ulang (tidak nyangkut selamanya).
 - Kuota `--queue` dikurangi jumlah antrean `queued` yang belum di-approve.
-- Screenshot bukti tersimpan di `out/li-done-<JOB_ID>.png`. Kalau tombol Submit
-  masih terlihat setelah diklik, status dicatat `submit_unconfirmed` (cek manual).
+- Screenshot bukti tersimpan di `out/li-done-<JOB_ID>.png`. Tanpa tulisan konfirmasi
+  dari LinkedIn, status dicatat `submit_unconfirmed` (cek manual di My Jobs > Applied).
 - Kalau sesi Chrome ditutup/restart, antrean `queued` tidak bisa di-approve;
   jalankan ulang `--queue` (lowongan `needs_review` otomatis dicoba lagi).
 
@@ -321,7 +348,7 @@ daily_apply_limit: 20       # maksimal lamaran terkirim per 24 jam (semua portal
 linkedin_request_delay: 20  # jeda antar request LinkedIn (detik)
 ```
 
-- Kuota dihitung dari semua lamaran `submitted` (JobStreet + LinkedIn) dalam
+- Kuota dihitung dari semua lamaran `submitted` dan `submit_unconfirmed` (semua portal) dalam
   24 jam terakhir. `batch_apply.py` dan `apply_linkedin.py --queue/--approve`
   sama-sama menghormatinya. Nilai `0` = tidak boleh melamar sama sekali.
 - Jeda antar lamaran JobStreet diatur di `batch_apply.py` lewat `--min-gap` dan
@@ -440,9 +467,21 @@ wajib cocok dan file state dihapus setelah dipakai. Jangan pernah push token ke 
 | `deskripsi kosong` / `sudah ditutup (expired)` | Lowongan sudah tidak tersedia; bot menandai `archived` dan lanjut. |
 | Skor semua rendah | `profile.yaml`: `skills` dan `target_roles` belum sesuai isi CV. Tambah skill yang benar-benar kamu punya. |
 | Tidak ada lowongan baru | Keyword di `config.yaml` terlalu sempit, atau lokasi di `lokasi_diterima` kurang. Tambah keyword/lokasi. |
-| `submit_unconfirmed` | Bot mengklik Submit tapi tombol masih terlihat (mungkin validasi/captcha). Cek screenshot di `out/` lalu submit manual kalau perlu. |
+| `submit_unconfirmed` | Submit sudah diklik tapi tidak ada tulisan "terkirim". Cek riwayat lamaran & screenshot di `out/`. Kalau ternyata selalu terkirim, kalimat konfirmasi situsnya belum dikenal: lihat teks "setelah klik Submit" di layar dan tambahkan ke `_SENT` di `jobstreet_apply.py`. |
+| `BATCH BERHENTI` | Login habis / captcha / Chrome mati. Bereskan di tab yang terbuka, lalu jalankan lagi. |
+| Banyak lowongan `lokasi:luar` | Kotanya tidak ada di `lokasi_diterima`. Tambah kota, atau set `filter_lokasi: false`. |
 | Sesi login habis | Login ulang di jendela Chrome bot, lalu jalankan ulang. |
 | DB lama setelah update | `core.connect()` otomatis menambah kolom baru dan menyimpan backup `data/jobs.db.bak-*`. Cek kesehatan dengan `preflight.py --check-db`. |
+
+---
+
+### Update dari versi lama
+
+`screening.yaml` versi lama menjawab "Yes" untuk banyak hal yang belum tentu benar
+(PLC/SCADA, IoT, LLM di produksi, izin kerja di negara mana pun). Kalau kamu sudah
+mengisi file lama, jangan dipakai lagi: ambil versi baru lalu isi ulang dengan
+`quickstart.py`. Cek juga lamaran lama berstatus `submitted`, karena versi lama bisa
+mencatatnya walau sebenarnya gagal.
 
 ---
 
@@ -502,7 +541,7 @@ Catatan:
 
 ```powershell
 .venv\Scripts\python.exe -m pip install -r requirements-dev.txt
-.venv\Scripts\python.exe -m pytest -q      # 107 tes, tanpa network/browser
+.venv\Scripts\python.exe -m pytest -q      # tanpa internet; tes alur browser butuh Chrome
 .venv\Scripts\python.exe -m ruff check .   # lint
 ```
 
@@ -539,6 +578,7 @@ Semua dijalankan dari folder `autoapply`, pakai `.venv\Scripts\python.exe`.
 .venv\Scripts\python.exe batch_apply.py --min-score 45 --min-gap 90 --max-gap 240
 .venv\Scripts\python.exe batch_apply.py --dry-run             # lihat antrean tanpa submit
 .venv\Scripts\python.exe batch_apply.py --retry-failed        # coba ulang yang gagal teknis
+.venv\Scripts\python.exe batch_apply.py --retry-review        # coba ulang needs_review
 .venv\Scripts\python.exe jobstreet_apply.py --prepare jobstreet:96204509
 .venv\Scripts\python.exe jobstreet_apply.py --submit  jobstreet:96204509
 
