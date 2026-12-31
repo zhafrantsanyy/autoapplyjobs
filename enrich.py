@@ -35,10 +35,15 @@ def strip_html(raw: str) -> str:
     return re.sub(r"[ \t]+", " ", html.unescape(raw)).strip()
 
 
-def fetch(portal: str, job_id: str, max_attempts: int = 3) -> str:
-    """Ambil deskripsi; '' bila gagal setelah retry terbatas (tidak crash)."""
+def is_external(raw: str) -> bool:
+    """Halaman lowongan LinkedIn yang tombol lamarnya menuju situs perusahaan."""
+    return bool(re.search(r'<code\b[^>]*\bid=["\']applyUrl["\']', raw or ""))
+
+
+def fetch(portal: str, job_id: str, max_attempts: int = 3) -> tuple[str, bool]:
+    """(deskripsi, lamaran di situs perusahaan); ('', False) bila gagal setelah retry terbatas."""
     if portal != "linkedin":
-        return ""
+        return "", False
     url = f"https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/{job_id}"
     for attempt in range(1, max_attempts + 1):
         try:
@@ -49,7 +54,7 @@ def fetch(portal: str, job_id: str, max_attempts: int = 3) -> str:
                 time.sleep(random.uniform(2, 5) * attempt)
             continue
         if r.status_code == 200:
-            return strip_html(r.text)[:DESC_LIMIT]
+            return strip_html(r.text)[:DESC_LIMIT], is_external(r.text)
         if r.status_code in (429, 999):
             wait = random.uniform(40, 70) if r.status_code == 429 else 15 * attempt
             print(f"    ~ {r.status_code}, tunggu {wait:.0f}s ({attempt}/{max_attempts})", file=sys.stderr)
@@ -60,8 +65,8 @@ def fetch(portal: str, job_id: str, max_attempts: int = 3) -> str:
             time.sleep(random.uniform(2, 5) * attempt)
             continue
         print(f"    ! HTTP {r.status_code}", file=sys.stderr)
-        return ""
-    return ""
+        return "", False
+    return "", False
 
 
 def main() -> int:
@@ -87,7 +92,7 @@ def main() -> int:
 
     ok = 0
     for idx, row in enumerate(rows):
-        desc = fetch(args.portal, row["job_id"])
+        desc, external = fetch(args.portal, row["job_id"])
         if not desc:
             conn.execute(
                 "UPDATE jobs SET detail_tries=COALESCE(detail_tries,0)+1 WHERE portal=? AND job_id=?",
@@ -100,6 +105,11 @@ def main() -> int:
                 "THEN ? ELSE snippet END WHERE portal=? AND job_id=?",
                 (desc, desc[:400], args.portal, row["job_id"]),
             )
+            if external:      # tidak perlu dibuka satu per satu oleh --probe
+                conn.execute(
+                    "UPDATE jobs SET easy_apply=0 WHERE portal=? AND job_id=? AND easy_apply IS NULL",
+                    (args.portal, row["job_id"]),
+                )
             conn.commit()
             ok += 1
             print(f"  + {(row['title'] or '')[:50]} ({len(desc)} char)")

@@ -22,6 +22,8 @@ max_pages: 1
 max_pages_linkedin: 1        # guest API gampang 429, jangan agresif
 jobstreet_pages: 1
 linkedin_request_delay: 20   # detik antar request LinkedIn (discover & enrich)
+search_max_age_days: 7       # hanya cari lowongan yang tayang N hari terakhir (LinkedIn & JobStreet); 0 = semua
+linkedin_easy_apply_only: true   # utamakan lowongan Easy Apply; false = semua, sisanya dilamar manual
 
 # Filter awal (dipakai scoring, bukan pembuangan final)
 must_include_title: []

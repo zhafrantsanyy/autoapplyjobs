@@ -1,8 +1,14 @@
 """Tes unit discover.py & enrich.py."""
 from __future__ import annotations
 
+from datetime import datetime, timezone
+from types import SimpleNamespace
+
+import core
 import discover as disc
 import enrich
+import score
+from jobstreet_cdp import build_url
 
 BODY = """
 <li><div class="base-search-card base-search-card--link">
@@ -76,3 +82,73 @@ def test_strip_html():
     assert "evil" not in out
     assert "Hello" in out and "World" in out
     assert "Job desc" in out
+
+
+# ------------------------------------------------------------------ filter pencarian
+CARD = ('<li><div class="base-search-card"><a href="https://id.linkedin.com/jobs/view/seo-at-x-1234567890?x">'
+        '<span class="sr-only">{title}</span></a><span class="job-search-card__location">Jakarta</span>'
+        '<time class="job-search-card__listdate--new" datetime="{date}">1 day ago</time></div></li>')
+
+
+def test_linkedin_posting_date_counts_as_fresh():
+    now = datetime(2026, 12, 31, tzinfo=timezone.utc)
+    job = disc.parse_linkedin_html(CARD.format(title="Digital Marketer", date="2026-12-30"))[0]
+    assert job["posted"] == "2026-12-30"
+    profile = {"target_roles": ["digital marketing"], "skills": ["seo"], "lokasi_diterima": ["jakarta"]}
+    job["description"] = "seo"
+    assert score.score_job(job, profile, now)[0] == 51
+    assert disc.parse_linkedin_html(CARD.format(title="A", date=""))[0]["posted"] == ""
+
+
+def _linkedin(monkeypatch, replies):
+    calls = []
+
+    def fake_get(url, params=None, **kw):
+        calls.append(params)
+        status, body = replies[len(calls) - 1]
+        return SimpleNamespace(status_code=status, text=body)
+
+    monkeypatch.setattr(disc, "_get", fake_get)
+    jobs = disc.fetch_linkedin("seo", "Indonesia", 1, delay=0, max_age_days=7, easy_apply_only=True)
+    return jobs, calls
+
+
+def test_linkedin_search_sends_filters(monkeypatch):
+    jobs, calls = _linkedin(monkeypatch, [(200, CARD.format(title="A", date="2026-12-30"))])
+    assert len(jobs) == 1
+    assert calls[0]["f_TPR"] == "r604800" and calls[0]["f_AL"] == "true"
+
+
+def test_linkedin_empty_easy_apply_result_retries_without_it(monkeypatch):
+    jobs, calls = _linkedin(monkeypatch, [(200, ""), (200, CARD.format(title="A", date="2026-12-30"))])
+    assert len(jobs) == 1 and len(calls) == 2
+    assert "f_AL" not in calls[1] and calls[1]["f_TPR"] == "r604800"
+
+
+def test_linkedin_rate_limit_is_not_retried_without_filter(monkeypatch):
+    jobs, calls = _linkedin(monkeypatch, [(429, "")])
+    assert jobs == [] and len(calls) == 1
+
+
+def test_jobstreet_url_uses_nearest_date_range():
+    assert build_url("SEO Specialist", 1) == "https://id.jobstreet.com/seo-specialist-jobs"
+    assert build_url("seo", 2, 7) == "https://id.jobstreet.com/seo-jobs?daterange=7&page=2"
+    assert build_url("seo", 1, 10).endswith("?daterange=14")
+    assert build_url("seo", 1, 90).endswith("/seo-jobs")
+
+
+def test_enrich_marks_company_site_jobs_so_probe_skips_them(tmp_path, monkeypatch):
+    monkeypatch.setattr(core, "DB", tmp_path / "jobs.db")
+    conn = core.connect()
+    for jid in ("1", "2"):
+        conn.execute("INSERT INTO jobs (portal, job_id, title) VALUES ('linkedin', ?, 'T')", (jid,))
+    conn.commit()
+    pages = {"1": '<p>Deskripsi</p><code id="applyUrl" style="display: none"><!--"https://x.example"--></code>',
+             "2": "<p>Deskripsi</p>"}
+    monkeypatch.setattr(enrich.requests, "get", lambda url, **k: SimpleNamespace(
+        status_code=200, text=pages[url.rsplit("/", 1)[1]]))
+    monkeypatch.setattr(core, "load_config", lambda: {"linkedin_request_delay": 0})
+    monkeypatch.setattr("sys.argv", ["enrich.py"])
+    assert enrich.main() == 0
+    rows = core.connect().execute("SELECT job_id, easy_apply, description FROM jobs ORDER BY job_id").fetchall()
+    assert [tuple(r)[:2] for r in rows] == [("1", 0), ("2", None)] and all(r["description"] for r in rows)

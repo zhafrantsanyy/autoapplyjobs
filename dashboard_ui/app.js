@@ -125,8 +125,9 @@ async function pollRun() {
 }
 async function finished() {
   const res = run.state.result;
-  toast({ ok: `${run.state.title}: selesai`, stopped: `${run.state.title}: dihentikan` }[res]
-    || `${run.state.title}: gagal. Lihat log di Ringkasan`, res === "failed");
+  toast({ ok: `${run.state.title}: selesai`, stopped: `${run.state.title}: dihentikan`,
+    partial: `${run.state.title}: selesai, tapi ada langkah yang gagal. Lihat log di Ringkasan` }[res]
+    || `${run.state.title}: gagal. Lihat log di Ringkasan`, res === "failed" || res === "partial");
   await loadOverview();
   // jangan timpa isian yang sedang diketik
   if (!["pengaturan", "pertanyaan"].includes(route()[0])) render();
@@ -512,9 +513,12 @@ const SETTINGS = {
     return settingsForm("/api/settings/config", [
       field("Batas lamaran per 24 jam", num("daily_apply_limit", c.daily_apply_limit), "Gabungan semua portal. Mulai dari 15 sampai 20 supaya akun aman."),
       field("Jeda permintaan LinkedIn (detik)", num("linkedin_request_delay", c.linkedin_request_delay), "Disarankan 20 atau lebih. Terlalu cepat membuat LinkedIn memblokir."),
-      field("Lokasi pencarian LinkedIn", txt("location", c.location)), portals,
+      field("Umur lowongan paling lama (hari)", num("search_max_age_days", c.search_max_age_days), "Untuk LinkedIn dan JobStreet. Angka kecil membuat hasil harian lebih segar. 0 untuk semua umur."),
+      field("Lokasi pencarian LinkedIn", txt("location", c.location)),
+      h("label", { class: "check wide" }, h("input", { type: "checkbox", "data-easy": true, checked: c.linkedin_easy_apply_only }), "Utamakan lowongan LinkedIn yang bisa Easy Apply"), portals,
       tagField("Kata kunci", "keywords", c.keywords, "Kosongkan untuk memakai Posisi yang dicari di tab Profil. Makin banyak, makin lama pencariannya."), tagField("Buang kalau judul memuat", "exclude_title", c.exclude_title)],
-    (form) => ({ portals: [...form.querySelectorAll("[data-portal]:checked")].map((x) => x.value) }));
+    (form) => ({ portals: [...form.querySelectorAll("[data-portal]:checked")].map((x) => x.value),
+      linkedin_easy_apply_only: form.querySelector("[data-easy]").checked }));
   },
   cv({ cvs }) {
     const file = h("input", { type: "file", accept: ".pdf,.docx,.txt,.md", multiple: true, "aria-label": "Pilih file CV" });

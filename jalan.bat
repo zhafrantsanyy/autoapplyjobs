@@ -7,7 +7,10 @@ setlocal
 cd /d "%~dp0"
 chcp 65001 >nul
 set "PY=.venv\Scripts\python.exe"
+rem Portal yang gagal (login habis, Cloudflare) dilewati, portal lain tetap jalan.
 set STEP=
+set JS_GAGAL=
+set LI_GAGAL=
 
 if not exist "%PY%" (
   echo .venv belum ada. Jalankan setup.bat dulu.
@@ -17,20 +20,20 @@ if not exist "%PY%" (
 
 echo === 1. Cari lowongan JobStreet ===
 set STEP=1-jobstreet_cdp
-"%PY%" jobstreet_cdp.py --pages 2
-if errorlevel 1 goto :gagal
+"%PY%" jobstreet_cdp.py --pages 2 || set "JS_GAGAL=1-jobstreet_cdp"
 
 echo.
 echo === 2. Cari lowongan LinkedIn ===
 set STEP=2-discover-linkedin
-"%PY%" discover.py -p linkedin
-if errorlevel 1 goto :gagal
+"%PY%" discover.py -p linkedin || set "LI_GAGAL=2-discover-linkedin"
 
 echo.
 echo === 3. Ambil deskripsi lowongan LinkedIn ===
 set STEP=3-enrich-linkedin
-"%PY%" enrich.py
-if errorlevel 1 goto :gagal
+if defined LI_GAGAL echo Dilewati karena langkah %LI_GAGAL% gagal.
+if not defined LI_GAGAL (
+  "%PY%" enrich.py || set "LI_GAGAL=3-enrich-linkedin"
+)
 
 echo.
 echo === 4. Nilai awal & pilih CV terbaik ===
@@ -41,8 +44,10 @@ if errorlevel 1 goto :gagal
 echo.
 echo === 5. Ambil deskripsi lowongan JobStreet (skor lebih akurat) ===
 set STEP=5-jobstreet_detail
-"%PY%" jobstreet_detail.py --limit 60
-if errorlevel 1 goto :gagal
+if defined JS_GAGAL echo Dilewati karena langkah %JS_GAGAL% gagal.
+if not defined JS_GAGAL (
+  "%PY%" jobstreet_detail.py --limit 60 || set "JS_GAGAL=5-jobstreet_detail"
+)
 
 echo.
 echo === 6. Nilai ulang dengan deskripsi lengkap ===
@@ -59,20 +64,26 @@ if errorlevel 1 goto :gagal
 echo.
 echo === 8. Lamar otomatis di JobStreet (maks sesuai kuota harian) ===
 set STEP=8-batch_apply
-"%PY%" batch_apply.py --min-score 45 --min-gap 90 --max-gap 240
-if errorlevel 1 goto :gagal
+if defined JS_GAGAL echo Dilewati karena langkah %JS_GAGAL% gagal.
+if not defined JS_GAGAL (
+  "%PY%" batch_apply.py --min-score 45 --min-gap 90 --max-gap 240 || set "JS_GAGAL=8-batch_apply"
+)
 
 echo.
 echo === 9. Periksa lowongan LinkedIn yang bisa Easy Apply ===
 set STEP=9-linkedin_probe
-"%PY%" apply_linkedin.py --probe 15 --min-score 45
-if errorlevel 1 goto :gagal
+if defined LI_GAGAL echo Dilewati karena langkah %LI_GAGAL% gagal.
+if not defined LI_GAGAL (
+  "%PY%" apply_linkedin.py --probe 15 --min-score 45 || set "LI_GAGAL=9-linkedin_probe"
+)
 
 echo.
 echo === 10. Siapkan Easy Apply sampai halaman Review (belum dikirim) ===
 set STEP=10-linkedin_queue
-"%PY%" apply_linkedin.py --queue 3 --min-score 45
-if errorlevel 1 goto :gagal
+if defined LI_GAGAL echo Dilewati karena langkah %LI_GAGAL% gagal.
+if not defined LI_GAGAL (
+  "%PY%" apply_linkedin.py --queue 3 --min-score 45 || set "LI_GAGAL=10-linkedin_queue"
+)
 
 echo.
 echo === 11. Lihat yang menunggu persetujuan kamu ===
@@ -104,4 +115,9 @@ echo Selesai. Untuk mengirim LinkedIn setelah Review:
 echo    .venv\Scripts\python.exe apply_linkedin.py --approve JOB_ID
 echo Cek konfigurasi kapan saja:
 echo    .venv\Scripts\python.exe preflight.py --check-db
+if defined JS_GAGAL echo PERHATIAN: JobStreet berhenti di langkah %JS_GAGAL%. Lihat pesannya di atas.
+if defined LI_GAGAL echo PERHATIAN: LinkedIn berhenti di langkah %LI_GAGAL%. Lihat pesannya di atas.
 if not defined AUTOAPPLY_NO_PAUSE pause
+if defined JS_GAGAL exit /b 1
+if defined LI_GAGAL exit /b 1
+exit /b 0

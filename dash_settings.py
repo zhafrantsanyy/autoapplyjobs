@@ -285,6 +285,8 @@ def read_config() -> dict:
         "location": str(c.get("location") or ""),
         "daily_apply_limit": core.daily_cap(c),
         "linkedin_request_delay": 20 if delay is None else delay,
+        "search_max_age_days": core.max_age_days(c),
+        "linkedin_easy_apply_only": c.get("linkedin_easy_apply_only", True) is not False,
         "portal_options": list(PORTALS),
     }
 
@@ -305,6 +307,10 @@ def save_config(form: dict) -> bool:
         ch["location"] = _text(form["location"], "Lokasi", 100)
     if "daily_apply_limit" in form:
         ch["daily_apply_limit"] = _number(form["daily_apply_limit"], "Batas harian", 0, 100)
+    if "search_max_age_days" in form:
+        ch["search_max_age_days"] = _number(form["search_max_age_days"], "Umur lowongan", 0, 31)
+    if "linkedin_easy_apply_only" in form:
+        ch["linkedin_easy_apply_only"] = form["linkedin_easy_apply_only"] is True
     delay = form.get("linkedin_request_delay")
     if delay is not None and str(delay) != str(current.get("linkedin_request_delay")):
         ch["linkedin_request_delay"] = _number(delay, "Jeda LinkedIn", MIN_LINKEDIN_DELAY, 600)

@@ -16,6 +16,7 @@ import random
 import re
 import sys
 import time
+from urllib.parse import urlencode
 
 from playwright.sync_api import sync_playwright
 
@@ -49,9 +50,19 @@ JS_CARDS = """
 """
 
 
-def build_url(keyword: str, page: int) -> str:
+DATE_RANGES = (1, 3, 7, 14, 31)      # pilihan "tanggal tayang" di situs JobStreet
+
+
+def build_url(keyword: str, page: int, max_age_days: int = 0) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", keyword.lower()).strip("-")
-    return f"https://id.jobstreet.com/{slug}-jobs" + (f"?page={page}" if page > 1 else "")
+    query = {}
+    if max_age_days > 0:
+        days = next((d for d in DATE_RANGES if d >= max_age_days), None)
+        if days:
+            query["daterange"] = days
+    if page > 1:
+        query["page"] = page
+    return f"https://id.jobstreet.com/{slug}-jobs" + (f"?{urlencode(query)}" if query else "")
 
 
 def _load_page(page, url: str) -> dict:
@@ -101,7 +112,7 @@ def main() -> int:
 
         for kw in keywords:
             for pnum in range(1, pages + 1):
-                url = build_url(kw, pnum)
+                url = build_url(kw, pnum, core.max_age_days(cfg))
                 page = None
                 print(f"[jobstreet] {kw} hal {pnum} → {url}", flush=True)
                 try:

@@ -360,9 +360,11 @@ Double-click **`jalan.bat`**. Urutannya:
 11. `apply_linkedin.py --list` — lihat daftar yang menunggu persetujuanmu
 12. `notify.py` — (opsional) kirim ringkasan ke Telegram; tanpa env hanya cetak
 
-`jalan.bat` berhenti dan memberi pesan kalau ada langkah yang gagal (mis. kena
-Cloudflare challenge atau sesi login habis). Data yang sudah tersimpan aman;
-perbaiki lalu jalankan ulang — lowongan yang sudah diproses tidak diulang.
+Kalau satu portal gagal (mis. JobStreet kena Cloudflare atau sesi login LinkedIn habis),
+langkah lain di portal itu dilewati dan portal lainnya tetap jalan; di akhir muncul
+peringatan. Kegagalan di langkah bersama (skor, surat lamaran) menghentikan semuanya.
+Data yang sudah tersimpan aman; perbaiki lalu jalankan ulang, lowongan yang sudah
+diproses tidak diulang.
 
 `batch_apply.py --dry-run` sengaja boleh dijalankan walau konfigurasi belum
 lengkap (tidak submit apa pun; hanya melihat antrean & mengisi formulir).
@@ -399,6 +401,10 @@ LinkedIn **tidak** dikirim otomatis. Bot menyiapkan sampai halaman Review
   setelah aturan/profil diubah, `--queue` berikutnya otomatis mencoba ulang. Tanpa
   perubahan, antrean lanjut ke lowongan lain (paksa ulang dengan `--retry-review`;
   yang `failed` dengan `--retry-failed`).
+- Pertanyaan **opsional** yang belum ada jawabannya dikosongkan dan ditulis di log
+  (`dikosongkan (opsional)`), jadi tidak menghentikan lamaran. Yang wajib tetap berhenti.
+- Kalau LinkedIn meminta login atau verifikasi setelah Submit diklik, statusnya
+  `submit_unconfirmed`, "Kirim semua" berhenti, dan tabnya dibiarkan terbuka.
 - `--approve` menolak kalau lowongan sudah pernah terkirim / `submit_unconfirmed`
   atau kuota harian habis. Kalau tab Review hilang, antrean `queued` di-reset ke
   `needs_review` agar bisa di-queue ulang (tidak nyangkut selamanya).
@@ -431,7 +437,14 @@ Di `config.yaml`:
 ```yaml
 daily_apply_limit: 20       # maksimal lamaran terkirim per 24 jam (semua portal)
 linkedin_request_delay: 20  # jeda antar request LinkedIn (detik)
+search_max_age_days: 7      # hanya lowongan yang tayang N hari terakhir; 0 = semua umur
+linkedin_easy_apply_only: true   # utamakan lowongan LinkedIn yang bisa Easy Apply
 ```
+
+- `search_max_age_days` berlaku untuk LinkedIn dan JobStreet, supaya hasil tiap hari tidak
+  berulang. JobStreet hanya punya pilihan 1, 3, 7, 14, dan 31 hari; dipakai yang terdekat di atasnya.
+- `linkedin_easy_apply_only` hanya permintaan ke LinkedIn dan tidak selalu dipatuhi, jadi bot
+  tetap mengecek tombolnya. Kalau hasilnya kosong, pencarian diulang tanpa filter ini.
 
 - Kuota dihitung dari semua lamaran `submitted` dan `submit_unconfirmed` (semua portal) dalam
   24 jam terakhir. `batch_apply.py` dan `apply_linkedin.py --queue/--approve`
@@ -555,7 +568,7 @@ wajib cocok dan file state dihapus setelah dipakai. Jangan pernah push token ke 
 | `tombol Easy Apply tidak muncul` | Lowongan LinkedIn itu tidak pakai Easy Apply (lamaran di situs perusahaan). Lihat `manual_list.py`. |
 | `deskripsi kosong` / `sudah ditutup (expired)` | Lowongan sudah tidak tersedia; bot menandai `archived` dan lanjut. |
 | Skor semua rendah | `profile.yaml`: `skills` dan `target_roles` belum sesuai isi CV. Tambah skill yang benar-benar kamu punya. |
-| Tidak ada lowongan baru | Keyword di `config.yaml` terlalu sempit, atau lokasi di `lokasi_diterima` kurang. Tambah keyword/lokasi. |
+| Tidak ada lowongan baru | Keyword di `config.yaml` terlalu sempit, lokasi di `lokasi_diterima` kurang, atau `search_max_age_days` terlalu kecil. Tambah keyword/lokasi atau naikkan umurnya. |
 | `submit_unconfirmed` | Submit sudah diklik tapi tidak ada tulisan "terkirim". Cek riwayat lamaran & screenshot di `out/`. Kalau ternyata selalu terkirim, kalimat konfirmasi situsnya belum dikenal: lihat teks "setelah klik Submit" di layar dan tambahkan ke `_SENT` di `jobstreet_apply.py`. |
 | `BATCH BERHENTI` | Login habis / captcha / Chrome mati. Bereskan di tab yang terbuka, lalu jalankan lagi. |
 | Banyak lowongan `lokasi:luar` | Kotanya tidak ada di `lokasi_diterima`. Tambah kota, atau set `filter_lokasi: false`. |
