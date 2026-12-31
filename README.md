@@ -70,8 +70,11 @@ AutoApply yang sudah kamu pakai, karena isinya data pribadimu.
 
 **Membuat installer baru:** GitHub Actions ("Aplikasi Windows dan Mac") membangun dan menguji
 versi Windows di setiap pull request, dan versi Mac lewat tombol **Run workflow**; hasilnya ada
-di bagian Artifacts. Untuk rilis, push tag seperti
-`v1.0.0` dan installer muncul di halaman Releases.
+di bagian Artifacts.
+
+**Membuat rilis:** di GitHub buka Releases > **Draft a new release**, buat tag baru seperti `v1.0.0`
+dengan target `main`, lalu **Publish release**. Installer Windows dan Mac ditambahkan ke rilis itu
+setelah selesai dibangun dan diuji. Push tag dari terminal juga bisa.
 
 ### Aplikasi Mac
 

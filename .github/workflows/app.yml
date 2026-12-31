@@ -1,7 +1,8 @@
 name: Aplikasi Windows dan Mac
 
 # Membangun installer, memasangnya, lalu mengujinya di sistem aslinya.
-# Rilis: push tag v1.2.3 → installer muncul di halaman Releases.
+# Rilis: buat rilis dengan tag baru v1.2.3 di halaman Releases, atau push tag-nya →
+# installer ditambahkan ke rilis itu.
 # Mac tidak dibangun di setiap pull request karena menit runner Mac jauh lebih mahal;
 # jalankan manual lewat "Run workflow" pada branch yang ingin diuji.
 on:
@@ -111,7 +112,12 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           merge-multiple: true
-      - name: Buat rilis
+      - name: Tambahkan installer ke rilis
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" AutoApply-Setup.exe AutoApply-Mac-*.dmg --repo "$GITHUB_REPOSITORY" --title "AutoApply $GITHUB_REF_NAME" --generate-notes
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # rilis yang dibuat dari situs GitHub sudah ada sebelum build ini selesai
+          gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "AutoApply $GITHUB_REF_NAME" --generate-notes
+          gh release upload "$GITHUB_REF_NAME" AutoApply-Setup.exe AutoApply-Mac-*.dmg --clobber
