@@ -49,4 +49,5 @@ Thumbs.db
 # hasil build aplikasi
 /build/
 /dist/
+/build-licenses.txt
 *.spec

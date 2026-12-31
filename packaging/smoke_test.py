@@ -58,6 +58,24 @@ def launch():
     return subprocess.Popen([sys.argv[1], "--no-browser"])
 
 
+def pdf(text: str) -> bytes:
+    """PDF satu halaman yang sah, untuk memastikan pembaca PDF ikut terbungkus."""
+    lines = "".join(f"({text}) Tj 0 -14 Td " for _ in range(8))
+    stream = f"BT /F1 10 Tf 40 800 Td {lines}ET"
+    objs = ["<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Contents 4 0 R"
+            "/Resources<</Font<</F1 5 0 R>>>>>>",
+            f"<</Length {len(stream)}>>stream\n{stream}\nendstream",
+            "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"]
+    out, offsets = "%PDF-1.4\n", []
+    for i, obj in enumerate(objs, 1):
+        offsets.append(len(out))
+        out += f"{i} 0 obj{obj}endobj\n"
+    table = "".join(f"{o:010d} 00000 n \n" for o in offsets)
+    return (f"{out}xref\n0 6\n0000000000 65535 f \n{table}"
+            f"trailer<</Size 6/Root 1 0 R>>\nstartxref\n{len(out)}\n%%EOF").encode("latin-1")
+
+
 def is_down() -> bool:
     try:
         web.open(URL + "/api/ping", timeout=2).close()
@@ -76,8 +94,7 @@ try:
     call("/api/settings/profile", {"nama": "Sari", "email": "sari@mail.id", "telepon": "+62 811",
                                    "target_roles": ["perawat"], "skills": ["infus"],
                                    "tahun_pengalaman": "2", "level": "mid"})
-    cv = ("Perawat ruang rawat inap. Pemasangan infus untuk 20 pasien per shift.\n" * 6).encode()
-    call("/api/cv?name=cv-sari.txt", cv)
+    call("/api/cv?name=cv-sari.pdf", pdf("Perawat ruang rawat inap. Pemasangan infus untuk 20 pasien per shift."))
     finish("baca CV")
     assert call("/api/overview")["cv_indexed"] == 1
 

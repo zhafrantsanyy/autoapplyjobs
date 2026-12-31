@@ -70,7 +70,7 @@ jobs:
           python-version: "3.12"
           cache: pip
       - name: Install dependencies
-        # --prefer-binary: rilis baru beberapa library (mis. PyMuPDF) tidak lagi punya paket jadi
+        # --prefer-binary: rilis baru beberapa library (mis. cryptography) tidak lagi punya paket jadi
         # untuk Mac Intel; pakai versi terakhir yang punya, jangan mengompilasi sendiri
         run: pip install --prefer-binary -r requirements.txt -r requirements-dev.txt "pyinstaller>=6.10" pillow
       - name: Tes dashboard di Mac

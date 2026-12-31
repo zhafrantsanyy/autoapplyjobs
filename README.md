@@ -169,7 +169,7 @@ Double-click **`setup.bat`**. Dia akan:
 - memeriksa Python 3.11+
 - membuat virtualenv `.venv`
 - meng-install library dari `requirements.txt` (playwright, requests, pyyaml,
-  pymupdf, openpyxl, python-docx, google-auth*, google-api-python-client)
+  pypdfium2, openpyxl, python-docx, google-auth*, google-api-python-client)
 - membuat folder `data/` dan `out/`
 
 Kalau berhasil, di akhir muncul `semua library OK`. Kalau gagal, script berhenti

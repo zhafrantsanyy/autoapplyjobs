@@ -46,7 +46,7 @@ if errorlevel 1 (
 )
 
 echo [4/4] Cek import...
-.venv\Scripts\python.exe -c "import playwright, requests, yaml, pymupdf, openpyxl, docx, google.auth, google_auth_oauthlib, googleapiclient; print('  semua library OK')"
+.venv\Scripts\python.exe -c "import playwright, requests, yaml, pypdfium2, openpyxl, docx, google.auth, google_auth_oauthlib, googleapiclient; print('  semua library OK')"
 if errorlevel 1 (
   echo.
   echo   Ada library yang gagal di-import. Jalankan lagi setup.bat.
