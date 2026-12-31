@@ -140,7 +140,7 @@ def shot(page, name: str) -> str:
     OUT.mkdir(exist_ok=True)
     p = OUT / f"{name}.png"
     try:
-        page.screenshot(path=str(p), timeout=8000, animations="disabled")
+        core.capture(page, p)
     except Exception as exc:  # noqa: BLE001
         print(f"   (screenshot dilewati: {str(exc)[:60]})", flush=True)
         return ""
@@ -533,7 +533,7 @@ def cmd_probe(browser, conn: sqlite3.Connection, limit: int, min_score: float) -
     for idx, row in enumerate(rows):
         page = None
         try:
-            page = browser.contexts[0].new_page()
+            page = core.open_tab(browser)
             open_job(page, row["job_id"])
             url = page.url or ""
             if "/login" in url or "authwall" in url or "/checkpoint" in url:
@@ -603,7 +603,7 @@ def cmd_queue(browser, conn: sqlite3.Connection, limit: int, min_score: float,
         page = None
         keep_open = False
         try:
-            page = browser.contexts[0].new_page()
+            page = core.open_tab(browser)
             open_job(page, row["job_id"])
             low_url = (page.url or "").lower()
             if any(k in low_url for k in ("/login", "authwall", "/checkpoint", "/uas/login")):
@@ -730,7 +730,6 @@ def cmd_approve(browser, conn: sqlite3.Connection, job_id: str, cfg: dict | None
               f"jalankan --queue lagi")
         _downgrade_queued(conn, job_id)
         return 1
-    page.bring_to_front()
     before, url_before = jsa.sent_messages(jsa.visible_text(page)), page.url or ""
     try:
         if not click_any(page, ("button:has-text('Submit application')",

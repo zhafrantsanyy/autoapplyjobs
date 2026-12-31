@@ -55,7 +55,7 @@ def _open_page(pw, browser, cdp: str, attempts: int = 6):
                 raise RuntimeError("browser disconnected")
             if not browser.contexts:
                 raise RuntimeError("context belum siap")
-            return browser, browser.contexts[0].new_page()
+            return browser, core.open_tab(browser)
         except Exception as exc:  # noqa: BLE001
             print(f"   ⟳ koneksi Chrome putus ({str(exc)[:50]}) [{attempt}/{attempts}]")
             if attempt >= attempts:
@@ -166,7 +166,9 @@ def main() -> int:
             except Exception as exc:  # noqa: BLE001
                 info = {"result": "error", "error": str(exc)[:120]}
             finally:
-                if info.get("result") not in jsa.SESSION_RESULTS:   # login/captcha: tab dibiarkan
+                if info.get("result") in jsa.SESSION_RESULTS:   # login/captcha: tab dibiarkan
+                    core.show_tab(page)
+                else:
                     try:
                         page.close()
                     except Exception:  # noqa: BLE001

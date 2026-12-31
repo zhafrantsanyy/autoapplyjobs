@@ -191,7 +191,9 @@ Di jendela Chrome itu:
    profil LinkedIn sudah lengkap (bagian *Resume/CV*).
 
 **Penting:**
-- Jendela Chrome ini harus tetap terbuka selama bot jalan.
+- Jendela Chrome ini harus tetap terbuka selama bot jalan, tapi boleh di-minimize:
+  bot bekerja di tab latar belakang dan hanya memunculkan jendelanya kalau JobStreet
+  minta login ulang atau captcha.
 - Jangan logout. Login sekali, bot pakai sesi itu terus.
 - Jangan pakai Chrome biasa untuk login — bot pakai profil `chrome-jobapply`.
 - Port debug 9222 hanya terbuka di localhost. Jangan pernah di-expose ke internet.
