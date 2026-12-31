@@ -38,6 +38,10 @@ skills:
   - api
   - excel
 
+# Lowongan di luar daftar ini DILEWATI, kecuali remote. "indonesia" di samping nama kota
+# hanya berarti lowongan yang lokasinya tertulis "Indonesia" saja; kalau "indonesia"
+# satu-satunya isi daftar, semua kota diterima. Matikan filter: filter_lokasi: false
+filter_lokasi: true
 lokasi_diterima:
   - jakarta
   - bekasi

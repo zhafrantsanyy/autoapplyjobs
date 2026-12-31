@@ -28,6 +28,7 @@ from playwright.sync_api import sync_playwright
 
 import core
 import jobstreet_apply as jsa
+import matching
 
 HERE = Path(__file__).resolve().parent
 DB = core.DB
@@ -41,6 +42,7 @@ EASY_APPLY_SELECTORS = (
     "button[aria-label^='LinkedIn Apply to']",
     "button[aria-label^='Mudah Melamar']",
 )
+EASY_APPLY_LABELS = ("easy apply", "linkedin apply", "mudah melamar", "lamar mudah", "einfach bewerben")
 
 
 def _my_email() -> str:
@@ -110,7 +112,7 @@ JS_INFO = """
     .map((b) => ({ text: clean(b.innerText), aria: b.getAttribute("aria-label") || "", disabled: b.disabled }))
     .filter((b) => b.text || b.aria);
   const texts = qsa(fieldSel).filter(vis).map((i) => ({
-    id: i.id, tag: i.tagName,
+    id: i.id, tag: i.tagName, numeric: i.type === "number",
     aria: i.getAttribute("aria-label") || i.getAttribute("placeholder") || labelFor(i.id),
     value: (i.value || ""), required: isReq(i),
   }));
@@ -146,7 +148,7 @@ def shot(page, name: str) -> str:
     return str(p)
 
 
-def click_any(page, selectors, wait: int = 3000, tries: int = 2) -> bool:
+def click_any(page, selectors, wait: int = 3000, tries: int = 2, accept=None) -> bool:
     for _ in range(tries):
         for sel in selectors:
             loc = page.locator(sel)
@@ -157,7 +159,7 @@ def click_any(page, selectors, wait: int = 3000, tries: int = 2) -> bool:
             for i in range(min(n, 4)):
                 el = loc.nth(i)
                 try:
-                    if el.is_visible() and el.is_enabled():
+                    if el.is_visible() and el.is_enabled() and (accept is None or accept(el)):
                         el.click(timeout=8000)
                         page.wait_for_timeout(wait)
                         return True
@@ -173,13 +175,19 @@ def open_job(page, job_id: str) -> None:
     page.wait_for_timeout(4000)
 
 
+def _is_easy_button(el) -> bool:
+    """`.jobs-apply-button` juga dipakai tombol "Apply" ke situs perusahaan — cek labelnya."""
+    label = core.clean(f"{el.inner_text() or ''} {el.get_attribute('aria-label') or ''}").lower()
+    return any(k in label for k in EASY_APPLY_LABELS)
+
+
 def has_easy_apply(page) -> bool:
     for sel in EASY_APPLY_SELECTORS:
         try:
             loc = page.locator(sel)
             n = loc.count()
             for i in range(min(n, 4)):
-                if loc.nth(i).is_visible():
+                if loc.nth(i).is_visible() and _is_easy_button(loc.nth(i)):
                     return True
         except Exception:  # noqa: BLE001
             continue
@@ -187,7 +195,7 @@ def has_easy_apply(page) -> bool:
 
 
 def start_easy_apply(page) -> bool:
-    return click_any(page, EASY_APPLY_SELECTORS, wait=4000)
+    return click_any(page, EASY_APPLY_SELECTORS, wait=4000, accept=_is_easy_button)
 
 
 def page_info(page) -> dict:
@@ -210,15 +218,9 @@ def _is_review(info: dict) -> bool:
     return False
 
 
-def pick_resume(page, info: dict, cv_key: str, conn: sqlite3.Connection | None = None) -> str:
-    tokens = [t.lower() for t in core.cv_tokens(conn, cv_key)] or [cv_key.lower()]
-
+def pick_resume(page, info: dict, cv_key: str) -> str:
     def match_radio(items):
-        for r in items or []:
-            aria = (r.get("aria") or "").lower()
-            if any(t in aria for t in tokens):
-                return r
-        return None
+        return next((r for r in items or [] if core.cv_matches(cv_key, r.get("aria") or "")), None)
 
     hit = match_radio(info.get("radios"))
     if hit:
@@ -315,11 +317,7 @@ def answer_selects(page, info: dict, screen: dict) -> tuple[int, list[str]]:
             if not want:
                 unresolved.append(f"[select] {label[:80]}")
                 continue
-            opt = None
-            for cand in jsa.answer_candidates(want):
-                opt = jsa.pick_option(sel.get("options") or [], cand)
-                if opt:
-                    break
+            opt = matching.choose_option(sel.get("options") or [], want)
             if opt:
                 try:
                     page.locator(_id_sel("select", sel["id"])).select_option(label=opt)
@@ -396,13 +394,13 @@ def fill_texts(page, info: dict, screen: dict, letter: str, company: str = "") -
         if not want:
             unresolved.append(f"[text] {aria[:80]}")
             continue
-        # kolom gaji LinkedIn minta angka mentah ("10000000"), bukan "Rp 10 million"
-        if any(k in low for k in ("salary", "gaji", "idr", "rp")):
-            digits = core.salary_digits(want)
-            if digits:
-                want = digits
+        # kolom gaji & jumlah tahun hanya menerima angka ("10000000", "2")
+        value = matching.text_answer(aria, want, numeric=bool(f.get("numeric")))
+        if value is None:
+            unresolved.append(f"[text] jawaban '{want}' tidak cocok untuk: {aria[:70]}")
+            continue
         try:
-            page.locator(_id_sel("input", f["id"])).fill(want)
+            page.locator(_id_sel("input", f["id"])).fill(value)
             answered += 1
         except Exception:  # noqa: BLE001
             unresolved.append(f"[text] gagal isi: {aria[:60]}")
@@ -427,24 +425,8 @@ def answer_groups(page, info: dict, screen: dict) -> tuple[int, list[str]]:
         if not want:
             unresolved.append(f"[radio] {q[:80]}")
             continue
-        hit = None
-        cands = [c.strip() for c in jsa.answer_candidates(want) if c and c.strip()]
-        # exact dulu, baru frasa kata utuh (hindari 'no' cocok ke 'not ...')
-        for cand in cands:
-            for o in opts:
-                if (o.get("text") or "").strip().lower() == cand.lower():
-                    hit = o
-                    break
-            if hit:
-                break
-        if not hit:
-            for cand in cands:
-                for o in opts:
-                    if core.phrase_in(cand, o.get("text") or ""):
-                        hit = o
-                        break
-                if hit:
-                    break
+        choice = matching.choose_option([o.get("text") or "" for o in opts], want)
+        hit = next((o for o in opts if (o.get("text") or "") == choice), None) if choice else None
         if not hit:
             unresolved.append(f"[radio] opsi '{want}' tidak ada: {q[:60]}")
             continue
@@ -464,7 +446,7 @@ def answer_groups(page, info: dict, screen: dict) -> tuple[int, list[str]]:
 
 
 def prepare(page, cv_key: str, screen: dict, letter: str = "", company: str = "",
-            max_steps: int = 8, conn: sqlite3.Connection | None = None) -> dict:
+            max_steps: int = 8) -> dict:
     steps = []
     prev_sig = None
     stalls = 0
@@ -489,7 +471,7 @@ def prepare(page, cv_key: str, screen: dict, letter: str = "", company: str = ""
         resume_unresolved = ""
         if any((r.get("aria") or "").lower().endswith((".pdf", ".docx", ".doc"))
                for r in info.get("radios") or []):
-            rres = pick_resume(page, info, cv_key, conn=conn)
+            rres = pick_resume(page, info, cv_key)
             steps.append(rres)
             if jsa.resume_failed(rres):
                 resume_unresolved = f"[resume] {rres}"
@@ -554,8 +536,22 @@ def cmd_probe(browser, conn: sqlite3.Connection, limit: int, min_score: float) -
     return 0
 
 
+def queue_candidates(conn: sqlite3.Connection, limit: int, min_score: float,
+                     retry_failed: bool = False, retry_review: bool = False) -> list:
+    """Lowongan Easy Apply berikutnya. Yang masih `needs_review` tanpa perubahan aturan
+    tidak ikut, supaya tidak menghalangi lowongan baru setiap hari."""
+    rows = conn.execute(
+        "SELECT * FROM jobs WHERE portal='linkedin' AND status='scored' AND cv_id IS NOT NULL"
+        " AND score >= ? AND easy_apply=1 ORDER BY score DESC",
+        (min_score,),
+    ).fetchall()
+    return [r for r in rows if not core.already_processed(
+        conn, "linkedin", r["job_id"], retry_failed=retry_failed, retry_review=retry_review)][:limit]
+
+
 def cmd_queue(browser, conn: sqlite3.Connection, limit: int, min_score: float,
-              screen: dict, cfg: dict | None = None) -> int:
+              screen: dict, cfg: dict | None = None,
+              retry_failed: bool = False, retry_review: bool = False) -> int:
     if cfg is None:
         cfg = core.load_config()
     with conn:
@@ -568,18 +564,12 @@ def cmd_queue(browser, conn: sqlite3.Connection, limit: int, min_score: float,
     if want <= 0:
         print("kuota harian habis — tidak ada yang diqueue")
         return 0
-    rows = conn.execute(
-        "SELECT * FROM jobs WHERE portal='linkedin' AND status='scored' AND cv_id IS NOT NULL"
-        " AND score >= ? AND easy_apply=1 AND job_id NOT IN (SELECT job_id FROM applications"
-        " WHERE portal='linkedin' AND result IN ('submitted','queued','failed','submit_unconfirmed'))"
-        " ORDER BY score DESC LIMIT ?",
-        (min_score, want),
-    ).fetchall()
+    rows = queue_candidates(conn, want, min_score, retry_failed, retry_review)
     print(f"kandidat Easy Apply: {len(rows)}")
     for row in rows:
         title = (row["title"] or "")[:45]
         letter_file = core.COVERLETTER_DIR / f"linkedin-{row['job_id']}.md"
-        letter = letter_file.read_text(encoding="utf-8").split("---", 1)[-1].strip() if letter_file.exists() else ""
+        letter = core.letter_body(letter_file.read_text(encoding="utf-8")) if letter_file.exists() else ""
         page = None
         keep_open = False
         try:
@@ -590,12 +580,14 @@ def cmd_queue(browser, conn: sqlite3.Connection, limit: int, min_score: float,
                 print("sesi LinkedIn tidak login — login dulu di Chrome bot, queue dibatalkan")
                 return 2
             if not start_easy_apply(page):
-                print(f"- {title}: tombol Easy Apply tidak muncul")
+                print(f"- {title}: tombol Easy Apply tidak muncul — dipindah ke manual_list.py")
+                conn.execute("UPDATE jobs SET easy_apply=0 WHERE portal='linkedin' AND job_id=?",
+                             (row["job_id"],))
                 core.clear_results(conn, "linkedin", row["job_id"])
                 core.record_application(conn, "linkedin", row["job_id"], row["cv_id"], "", "failed", "")
                 conn.commit()
                 continue
-            res = prepare(page, row["cv_id"], screen, letter, row["company"] or "", conn=conn)
+            res = prepare(page, row["cv_id"], screen, letter, row["company"] or "")
             print(f"- {title}: {res['result']} {res.get('steps')}")
             for u in (res.get("unresolved") or [])[:5]:
                 print("    ?", u[:100])
@@ -702,6 +694,7 @@ def cmd_approve(browser, conn: sqlite3.Connection, job_id: str, cfg: dict | None
         _downgrade_queued(conn, job_id)
         return 1
     page.bring_to_front()
+    before, url_before = jsa.sent_messages(jsa.visible_text(page)), page.url or ""
     try:
         if not click_any(page, ("button:has-text('Submit application')",
                                 "button:has-text('Kirim lamaran')",
@@ -711,13 +704,16 @@ def cmd_approve(browser, conn: sqlite3.Connection, job_id: str, cfg: dict | None
             print("tombol Submit tidak bisa diklik — antrean di-reset ke needs_review")
             _downgrade_queued(conn, job_id)
             return 1
+        # butuh bukti positif ("Application sent"); dialog yang hilang saja belum cukup
         try:
-            info2 = page_info(page)
-            still = _is_review(info2)
+            sent = jsa.wait_until_sent(page, before, url_before, tries=5) and not _is_review(page_info(page))
         except Exception:  # noqa: BLE001
-            still = True   # tidak bisa verifikasi → jangan klaim sukses
+            sent = False   # tidak bisa verifikasi → jangan klaim sukses
         evidence = shot(page, f"li-done-{job_id}")
-        result = "submit_unconfirmed" if still else "submitted"
+        result = "submitted" if sent else "submit_unconfirmed"
+        if not sent:
+            print(f"setelah klik Submit: {core.clean(jsa.visible_text(page))[:200]}")
+            print("cek di LinkedIn > My Jobs > Applied apakah lamaran ini sudah masuk")
         prev = conn.execute(
             "SELECT cv_path, cover_letter FROM applications WHERE portal='linkedin' AND job_id=?"
             " ORDER BY id DESC LIMIT 1", (job_id,),
@@ -785,6 +781,10 @@ def main() -> int:
     ap.add_argument("--min-score", type=float, default=50)
     ap.add_argument("--min-gap", type=int, default=60, help="jeda minimal --approve-many (detik)")
     ap.add_argument("--max-gap", type=int, default=150, help="jeda maksimal --approve-many (detik)")
+    ap.add_argument("--retry-failed", action="store_true",
+                    help="--queue: coba ulang lowongan yang sebelumnya gagal teknis")
+    ap.add_argument("--retry-review", action="store_true",
+                    help="--queue: coba ulang needs_review walau aturan belum diubah")
     ap.add_argument("--cdp", default="http://127.0.0.1:9222")
     args = ap.parse_args()
     if args.probe is not None and args.probe < 0:
@@ -820,7 +820,8 @@ def main() -> int:
         if many:
             return cmd_approve_many(browser, conn, many, cfg=cfg, min_gap=args.min_gap, max_gap=args.max_gap)
         if args.queue is not None:
-            return cmd_queue(browser, conn, args.queue, args.min_score, screen, cfg=cfg)
+            return cmd_queue(browser, conn, args.queue, args.min_score, screen, cfg=cfg,
+                             retry_failed=args.retry_failed, retry_review=args.retry_review)
     return 1
 
 

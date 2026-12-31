@@ -57,7 +57,7 @@ def test_answer_questions_blocked_never_falls_back_even_when_fallback_on(monkeyp
 
 
 def test_answer_questions_unknown_radio_fallback_off_vs_on(monkeypatch):
-    q = [{"kind": "radio", "id": "q1", "question": "Do you enjoy teamwork?", "options": []}]
+    q = [{"kind": "radio", "id": "q1", "question": "Do you enjoy teamwork?", "options": ["Yes", "No"]}]
     page_off = FakeJS([q])
     ans_off, unres_off, _ = _run_jsa(monkeypatch, page_off, {"positive_fallback": False})
     assert ans_off == 0 and unres_off and page_off.handler_calls == []
@@ -66,13 +66,13 @@ def test_answer_questions_unknown_radio_fallback_off_vs_on(monkeypatch):
     screen_on = {"positive_fallback": True, "blocked_topics": []}
     ans_on, unres_on, logs = _run_jsa(monkeypatch, page_on, screen_on)
     assert ans_on == 1 and unres_on == []
-    assert page_on.handler_calls and "Yes" in page_on.handler_calls[0][1]
+    assert page_on.handler_calls and page_on.handler_calls[0][2] == "Yes"
     assert logs[-1]["status"] == "fallback"
 
 
 def test_answer_questions_conditional_multipass(monkeypatch):
-    q1 = {"kind": "radio", "id": "q1", "question": "Do you know SQL?", "options": []}
-    q2 = {"kind": "radio", "id": "q2", "question": "Do you know Python?", "options": []}
+    q1 = {"kind": "radio", "id": "q1", "question": "Do you know SQL?", "options": ["Yes", "No"]}
+    q2 = {"kind": "radio", "id": "q2", "question": "Do you know Python?", "options": ["Yes", "No"]}
     # pass 1: hanya q1; setelah dijawab, q2 muncul (pertanyaan kondisional)
     page = FakeJS([[q1], [q1, q2], [q1, q2]],
                   handler_results=["clicked:yes", "clicked:yes"])
@@ -88,8 +88,8 @@ def test_answer_questions_conditional_multipass(monkeypatch):
 
 
 def test_answer_questions_blocked_in_multipass_stops(monkeypatch):
-    q1 = {"kind": "radio", "id": "q1", "question": "Do you know SQL?", "options": []}
-    q2 = {"kind": "radio", "id": "q2", "question": "What is your religion?", "options": []}
+    q1 = {"kind": "radio", "id": "q1", "question": "Do you know SQL?", "options": ["Yes", "No"]}
+    q2 = {"kind": "radio", "id": "q2", "question": "What is your religion?", "options": ["Yes", "No"]}
     page = FakeJS([[q1], [q1, q2]])
     screen = {"rules": [{"match": "sql", "value": "Yes"}],
               "blocked_topics": ["\\b(religion|agama)\\b"]}

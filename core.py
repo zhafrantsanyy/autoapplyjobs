@@ -172,7 +172,14 @@ def load_profile() -> dict:
 
 
 def load_screen() -> dict:
-    return load_yaml(HERE / "screening.yaml")
+    """screening.yaml + `known_terms`: skill & peran dari profile.yaml yang boleh diklaim."""
+    screen = load_yaml(HERE / "screening.yaml")
+    if screen:
+        profile = load_profile()
+        screen["known_terms"] = [
+            str(t) for key in ("skills", "target_roles") for t in (profile.get(key) or []) if t
+        ]
+    return screen
 
 
 # ------------------------------------------------------------------ DB
@@ -326,18 +333,47 @@ def processed_result(conn: sqlite3.Connection, portal: str, job_id: str) -> str:
     """Hasil terakhir yang tercatat (selain draft), atau '' bila belum pernah diproses."""
     row = conn.execute(
         "SELECT result FROM applications WHERE portal=? AND job_id=? AND result != 'draft'"
+        # versi lama mencatat 'skipped' permanen hanya karena suratnya belum dibuat
+        " AND NOT (result='skipped' AND evidence='surat belum ada')"
         " ORDER BY id DESC LIMIT 1",
         (portal, job_id),
     ).fetchone()
     return row["result"] if row else ""
 
 
+def rules_changed_since(iso_time: str) -> bool:
+    """True kalau screening.yaml/profile.yaml diubah setelah `iso_time`."""
+    try:
+        at = datetime.fromisoformat(iso_time)
+    except (TypeError, ValueError):
+        return False
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=timezone.utc)
+    mtimes = [int(p.stat().st_mtime) for p in (HERE / "screening.yaml", HERE / "profile.yaml")
+              if p.exists()]
+    return bool(mtimes) and max(mtimes) > at.timestamp()
+
+
 def already_processed(conn: sqlite3.Connection, portal: str, job_id: str,
-                      retry_failed: bool = False) -> bool:
-    """True bila lowongan tidak boleh diproses ulang otomatis."""
+                      retry_failed: bool = False, retry_review: bool = False) -> bool:
+    """True bila lowongan tidak boleh diproses ulang otomatis.
+
+    `needs_review` dicoba lagi SEKALI setiap kali aturan/profil diubah (bukan tiap
+    hari, supaya tidak menghabiskan antrean), atau kapan saja dengan retry_review.
+    """
+    if has_submitted_or_unconfirmed(conn, portal, job_id):
+        return True
     res = processed_result(conn, portal, job_id)
     if not res:
         return False
+    if res == "needs_review":
+        if retry_review:
+            return False
+        row = conn.execute(
+            "SELECT applied_at FROM applications WHERE portal=? AND job_id=? AND result='needs_review'"
+            " ORDER BY id DESC LIMIT 1", (portal, job_id),
+        ).fetchone()
+        return not rules_changed_since(row["applied_at"])
     if retry_failed and res in RETRYABLE_RESULTS:
         return False
     return True
@@ -355,16 +391,19 @@ def daily_cap(cfg: dict) -> int:
 
 
 def submitted_last_24h(conn: sqlite3.Connection, portal: str | None = None) -> int:
-    """Jumlah lamaran terkirim dalam 24 jam terakhir (semua portal bila portal=None)."""
+    """Jumlah lamaran terkirim dalam 24 jam terakhir (semua portal bila portal=None).
+
+    `submit_unconfirmed` ikut dihitung: tombol Submit sudah diklik, jadi bisa saja terkirim.
+    """
     since = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat(timespec="seconds")
     if portal:
         row = conn.execute(
-            "SELECT COUNT(*) FROM applications WHERE portal=? AND result='submitted' AND applied_at >= ?",
+            "SELECT COUNT(*) FROM applications WHERE portal=? AND result IN ('submitted','submit_unconfirmed') AND applied_at >= ?",
             (portal, since),
         ).fetchone()
     else:
         row = conn.execute(
-            "SELECT COUNT(*) FROM applications WHERE result='submitted' AND applied_at >= ?",
+            "SELECT COUNT(*) FROM applications WHERE result IN ('submitted','submit_unconfirmed') AND applied_at >= ?",
             (since,),
         ).fetchone()
     return int(row[0] or 0) if row else 0
@@ -413,37 +452,32 @@ def write_private(path, text: str) -> None:
 
 
 # ------------------------------------------------------------------ CV
-def cv_tokens(conn: sqlite3.Connection | None, cv_key: str) -> list[str]:
-    """Token untuk mencocokkan nama file CV di halaman lamaran (tanpa hardcode)."""
-    cv_key = cv_key or ""
-    stem = Path(cv_key).stem
-    raw = [cv_key, stem, stem.replace("-", " "), stem.replace("_", " ")]
-    if stem.lower().startswith("cv-"):
-        rest = stem[3:]
-        raw += [rest, rest.replace("-", " "), rest.replace("_", " ")]
-    if conn is not None and cv_key:
-        try:
-            row = conn.execute("SELECT label FROM cvs WHERE cv_key=?", (cv_key,)).fetchone()
-            if row:
-                try:
-                    label = row["label"]
-                except (IndexError, KeyError, TypeError):
-                    label = row[0]
-                if label:
-                    raw.append(str(label))
-        except sqlite3.Error:
-            pass
-    out, seen = [], set()
-    for t in raw:
-        t = (t or "").strip()
-        if len(t) < 3:
-            continue
-        key = t.lower()
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append(t)
-    return out
+# kata yang boleh mendahului nama file di label halaman ("Select resume cv-seo.pdf")
+_CV_PREFIX = r"(?:(?:select|deselect|selected|choose|use|pilih|dipilih|gunakan|resume|résumé|file|uploaded)\b[\s:]*)*"
+
+
+def _cv_name(text: str) -> str:
+    return re.sub(r"[\s_\-\u2060\u00a0]+", " ", text or "").strip().lower()
+
+
+def cv_matches(cv_key: str, text: str) -> bool:
+    """True kalau `text` (label radio di halaman) menunjuk persis ke file CV ini.
+
+    Nama file harus sama utuh: 'cv-marketing.pdf' tidak cocok dengan
+    'cv-digital-marketing.pdf'. Beda tanda hubung/garis bawah/spasi diabaikan.
+    """
+    if not cv_key:
+        return False
+    full = re.compile(_CV_PREFIX + re.escape(_cv_name(cv_key)) + r"(?![\w.])")
+    stem = re.compile(_CV_PREFIX + re.escape(_cv_name(Path(cv_key).stem)))
+    return any(full.match(n) or stem.fullmatch(n)
+               for n in (_cv_name(line) for line in (text or "").splitlines()))
+
+
+def letter_body(text: str) -> str:
+    """Isi surat tanpa header metadata (dipisah baris '---' tersendiri)."""
+    head, sep, body = (text or "").partition("\n---\n")
+    return (body if sep else head).strip()
 
 
 # ------------------------------------------------------------------ gaji
@@ -466,7 +500,7 @@ _RANGE_RE = re.compile(
 _NUM_RE = re.compile(r"\d+(?:[.,]\d+)*")
 _CURRENCY_FOREIGN = re.compile(r"(\bs\$\s*|\bsgd\b|\busd\b|\$)")
 _CURRENCY_IDR = re.compile(r"\b(rp\.?|idr)\b")
-_PERIOD_YEAR = re.compile(r"(per\s*tahun|/\s*tahun|/\s*thn|per\s*annum|annual|yearly|a\s*year)")
+_PERIOD_YEAR = re.compile(r"(per\s*tahun|/\s*tahun|/\s*thn|per\s*annum|per\s*year|annual|yearly|a\s*year)")
 _PERIOD_MONTH = re.compile(r"(per\s*bulan|/\s*bulan|/\s*bln|monthly|per\s*month|a\s*month)")
 
 
@@ -630,6 +664,9 @@ def validate_setup_details(profile: dict | None, screen: dict | None,
             if shown >= 8:
                 problems.append(("placeholder", "screening.yaml: ... (dan placeholder lainnya)"))
                 break
+
+    if not isinstance(screen.get("skill_years") or {}, dict):
+        problems.append(("config", "screening.yaml: 'skill_years' harus berupa 'skill: tahun'"))
 
     rules = screen.get("rules")
     if rules is not None and not isinstance(rules, list):

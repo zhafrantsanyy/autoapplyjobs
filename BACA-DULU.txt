@@ -28,6 +28,11 @@ Penting:
 - Batas harian (daily_apply_limit) berlaku untuk semua portal; mulai kecil
   (15-20). Jeda request LinkedIn default 20 detik (linkedin_request_delay).
 - Lowongan yang gagal teknis bisa dicoba ulang: batch_apply.py --retry-failed.
+- needs_review otomatis dicoba lagi setelah screening.yaml/profile.yaml diubah.
+- submit_unconfirmed = Submit sudah diklik tapi tidak ada bukti terkirim. Cek
+  manual di riwayat lamaran; bot tidak akan mengulanginya.
+- Lowongan di luar lokasi_diterima dilewati. Bot hanya mengklaim skill yang ada
+  di profile.yaml, jadi isi dengan jujur dan lengkap.
 - Lihat ringkasan status/kuota/pertanyaan macet kapan saja: report.py
 - Portal tambahan opsional: dealls, kalibrr, karirhub, himalayas di config.yaml.
 - Cek keyword gap CV vs iklan: tailor.py --job portal:id
