@@ -1,0 +1,143 @@
+# Aturan jawab pertanyaan screening JobStreet / LinkedIn.
+#
+# Cara termudah mengisi: dashboard.bat, menu Pengaturan > Jawaban lamaran.
+# Semua yang bertuliskan GANTI wajib diisi; bot menolak melamar sebelum lengkap.
+#
+# Prinsip: file ini hanya berisi FAKTA dan PILIHAN yang kamu isi sendiri.
+# Pertanyaan "punya pengalaman X?" dijawab Yes hanya kalau X ada di skills atau
+# target_roles profile.yaml. Selain itu bot berhenti, lalu kamu menjawabnya sekali
+# di menu Pertanyaan dan jawabannya dipakai seterusnya.
+#
+# Pola ditulis regex, dicocokkan case-insensitive ke teks pertanyaan (ID + EN).
+# Aturan pertama yang cocok menang. Jawaban kosong ("") = berhenti.
+#
+# Nilai khusus: salary, experience, qualification, current_salary diambil dari nilai
+# di bawah; bachelor = "Yes" hanya kalau pendidikanmu S1 ke atas; skill = "Yes" hanya
+# kalau seluruh topik pertanyaannya ada di profile.yaml; "skill:NAMA" = "Yes" hanya
+# kalau NAMA ada di profile.yaml.
+#
+# positive_fallback: true = pertanyaan Ya/Tidak yang tidak dikenal dijawab "Ya".
+# Itu bisa mengklaim pengalaman yang tidak kamu punya. Biarkan false.
+# Topik di blocked_topics SELALU berhenti, apa pun nilai positive_fallback.
+
+default_action: stop
+positive_fallback: false
+
+expected_salary_text: "GANTI: ekspektasi gaji"             # contoh: Rp 6.000.000
+years_experience_text: "GANTI: lama pengalaman kerja"      # contoh: 2 years
+qualification_text: "GANTI: pendidikan terakhir"           # contoh: Bachelor Degree (S1)
+
+# Gaji terakhir/saat ini. Kosong = bot berhenti kalau ditanya.
+current_salary_text: ""
+
+# Lama pengalaman per skill (tahun), opsional. Contoh:
+#   seo: 2
+skill_years: {}
+
+rules:
+  # ---- profil online
+  - match: "^headline$|linkedin headline|profile headline"
+    value: "GANTI: headline profil"
+  - match: "^summary$|profile summary|professional summary"
+    value: "GANTI: ringkasan profil"
+  - match: "describe your relevant experience in one concise sentence|relevant experience in one"
+    value: "GANTI: pengalaman paling relevan"
+  - match: "linkedin url|linkedin profile|linkedin link"
+    value: "GANTI: URL LinkedIn"
+  - match: "github url|github profile|github link"
+    value: "GANTI: URL GitHub"
+  - match: "portfolio url|website url|personal website|website,? blog or portfolio|portfolio|portofolio|website"
+    value: "GANTI: URL portofolio"
+
+  # ---- gaji (kolom angka diisi angka, pilihan rentang dicocokkan nilainya)
+  - match: "(last|current|previous)( monthly| gross| drawn)* salary|gaji.{0,20}(terakhir|saat ini|sekarang)|penghasilan saat ini"
+    value: current_salary
+  - match: "desired salary|expected (monthly )?(gross |basic |base )*salary|salary expectation|take home pay|ekspektasi (gaji|take home)|gaji yang (kamu |anda )?(ingin|harap|diinginkan|diharapkan)|berapa gaji|gaji bulanan|penghasilan yang"
+    value: salary
+
+  # ---- ketersediaan
+  - match: "notice period|\\bnotice\\b|how soon are you able to join|available to start|availabilit(y|ies) (to|for) start|kapan (bisa|dapat) mulai|waktu bergabung|memberi tahu perusahaan"
+    value: "GANTI: kapan bisa mulai kerja"
+
+  # ---- lama pengalaman. Untuk skill yang tidak ada di profil, bot berhenti
+  - match: "how many years|berapa tahun|years?.{0,60}experience|lama pengalaman|pengalaman kerja"
+    value: experience
+
+  # ---- pendidikan
+  - match: "^school|nama (universitas|kampus|sekolah)|asal (universitas|kampus|sekolah)"
+    value: "GANTI: nama sekolah atau universitas"
+  - match: "^discipline|field of study|jurusan|program studi"
+    value: "GANTI: jurusan"
+  # punya S2/S3? tidak pernah dijawab otomatis
+  - match: "(apakah|do you|are you|have you|punya|memiliki).*(\\bmaster('?s)?\\b|magister|\\bdoctor|\\bphd\\b|\\bs-?[23]\\b)"
+    value: ""
+  # "Apakah kamu punya gelar S1?"; gelar di jurusan tertentu tidak dijawab otomatis
+  - match: "^(?!.*(jurusan|degree in|di bidang|major)).*(apakah (kamu|anda)|do you|are you|have you).*(gelar|sarjana|s-?1|degree|bachelor)"
+    value: bachelor
+  - match: "^degree|qualification|kualifikasi|pendidikan terakhir|latar belakang pendidikan|ijazah|highest (level of )?education"
+    value: qualification
+
+  # ---- pekerjaan & domisili saat ini
+  - match: "current company|perusahaan saat ini|nama perusahaan(?!.*notice)"
+    value: "GANTI: perusahaan saat ini"
+  - match: "current (job )?title|jabatan saat ini|posisi saat ini"
+    value: "GANTI: jabatan saat ini"
+  - match: "which country/region are you currently based|negara mana.*berada|current country"
+    value: "Indonesia"
+  - match: "current location|lokasi (kamu|anda|saat ini)|domisili|where are you (based|located)|tempat tinggal"
+    value: "GANTI: kota domisili"
+  - match: "authori[sz]ed to work.*indonesia|izin (untuk )?bekerja di indonesia"
+    value: "GANTI: boleh bekerja di Indonesia"
+  - match: "right to work|hak untuk bekerja|hakmu bekerja|hak bekerja|warga negara|citizen|permanent resident"
+    value: "GANTI: kewarganegaraan"
+
+  # ---- bahasa
+  - match: "english proficiency|proficiency in english|rate your english|english (skill|level)|how well do you (speak|master) english|(kemampuan )?bahasa inggris"
+    value: "GANTI: kemampuan bahasa Inggris"
+  - match: "proficiency in indonesian|indonesian (skill|proficiency)|(kemampuan )?bahasa indonesia"
+    value: "GANTI: kemampuan bahasa Indonesia"
+
+  # ---- kesediaan
+  - match: "(willing|able|open|bersedia|siap|can you).*(relocat|ditempatkan|dipindah|relokasi|berpindah|assigned region|luar (kota|daerah))"
+    value: "GANTI: bersedia pindah kota"
+  - match: "\\bwfo\\b|work from office|(fully|work|working) on-?site|bersedia (bekerja|kerja) (di kantor|onsite)|kerja (di|dari) kantor|commut|perjalanan ke kantor"
+    value: "GANTI: bersedia kerja di kantor"
+  - match: "lembur|luar jam kerja|overtime|akhir pekan|weekend|\\bshift\\b"
+    value: "GANTI: bersedia lembur atau shift"
+  - match: "business trip|perjalanan dinas|(available|willing) to travel|bersedia (untuk )?dinas"
+    value: "GANTI: bersedia dinas luar kota"
+
+  # ---- umum
+  - match: "how (did|do) you (hear|know) about|tahu (lowongan|tentang) ini dari"
+    value: "LinkedIn"
+  - match: "referred by|who referred you|direkomendasikan oleh"
+    value: "N/A"
+  - match: "(willing|agree|consent|able|bersedia|setuju|berkenan).*(background check|medical check|pemeriksaan latar belakang|screening kesehatan)"
+    value: "Yes"
+  # persetujuan pemrosesan data, syarat untuk bisa mengirim formulir
+  - match: "(do you|i) (consent|agree|acknowledge)|acknowledge and consent|menyetujui.*(privasi|data)|setuju.*kebijakan privasi"
+    value: "Yes"
+
+  # ---- "Punya pengalaman X?" (harus paling akhir)
+  - match: "pengalaman|experience|familiar|menguasai|pernah (memakai|menggunakan|pakai)|(bisa|mampu|dapat) (memakai|menggunakan)|do you (know|use)"
+    value: skill
+
+# Topik yang TIDAK boleh dijawab otomatis walau polanya cocok.
+# Ditulis sebagai regex (case-insensitive). Pertanyaan yang cocok = STOP (needs_review).
+blocked_topics:
+  - "willing to take a pay cut"
+  - "do you have a car"
+  - "driver'?s license"
+  - "\\bsim\\s*[abc]\\b|surat izin mengemudi"
+  - "expected salary range minimum and maximum"
+  # EEO / data pribadi / pertanyaan legal: wajib dijawab manusia
+  - "\\b(race|ethnicity|suku|agama|religion|gender|jenis kelamin|marital status|status pernikahan|pregnancy|hamil)\\b"
+  - "date of birth|tanggal lahir|how old are you|usia anda"
+  - "disabilit(y|as)|penyandang disabilitas|kebutuhan khusus|special needs"
+  - "nomor induk kependudukan|\\bnik\\b|\\bktp\\b|\\bnpwp\\b"
+  - "require(s)? (visa )?sponsorship|butuh sponsor|visa sponsorship"
+  # izin kerja di luar Indonesia, catatan hukum, dan pertanyaan yang jawaban "Ya"-nya merugikan
+  - "authori[sz]ed to work(?!.*indonesia)"
+  - "criminal|convicted|felony|catatan kriminal|tindak pidana|dipidana"
+  - "(failed|gagal|tidak lolos).*(background|medical|latar belakang|kesehatan)"
+  - "(require|need|butuh|membutuhkan).*(relocation|relokasi)"

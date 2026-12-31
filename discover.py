@@ -27,7 +27,6 @@ import core
 
 HERE = core.HERE
 DB_PATH = core.DB
-CONFIG_PATH = HERE / "config.yaml"
 SCHEMA = core.SCHEMA
 clean = core.clean
 
@@ -564,8 +563,8 @@ def main() -> int:
     ap.add_argument("-p", "--portal", action="append", help="batasi portal (bisa diulang)")
     args = ap.parse_args()
 
-    cfg = core.load_yaml(CONFIG_PATH)
-    keywords = args.keyword or cfg.get("keywords") or []
+    cfg = core.load_config()
+    keywords = args.keyword or core.search_keywords(cfg, core.load_profile())
     location = args.location or cfg.get("location") or "Indonesia"
     pages = int(cfg.get("max_pages") or 1)
     portals = args.portal or cfg.get("portals") or ["kalibrr"]

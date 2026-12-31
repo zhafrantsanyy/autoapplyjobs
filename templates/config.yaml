@@ -14,46 +14,8 @@ portals:
   # - karirhub  # agregator lowongan Kemnaker (link ke Glints dll)
   # - himalayas # lowongan remote global (bahasa Inggris)
 
-# Kriteria pencarian — sesuaikan dengan CV kamu
-keywords:
-  - "AI automation"
-  - "AI engineer"
-  - "automation engineer"
-  - "SEO"
-  - "SEO specialist"
-  - "digital marketing"
-  - "performance marketing"
-  - "growth marketing"
-  - "digital marketing manager"
-  - "e-commerce"
-  - "CRM"
-  - "content marketing"
-  - "social media specialist"
-  - "PPC marketing"
-  - "google ads"
-  - "marketing analytics"
-  - "AI content"
-  - "robotic process automation"
-  - "marketing automation"
-  - "AI marketing"
-  - "LLM"
-  - "prompt engineer"
-  - "SEO content writer"
-  - "growth analyst"
-  - "social media"
-  - "content creator"
-  - "copywriter"
-  - "data analyst"
-  - "business analyst"
-  - "product manager"
-  - "machine learning"
-  - "data scientist"
-  - "web developer"
-  - "frontend developer"
-  - "graphic designer"
-  - "digital marketing specialist"
-  - "online marketing"
-  - "marketplace"
+# Kata kunci pencarian. Kosong = memakai target_roles di profile.yaml
+keywords: []
 
 location: "Indonesia"        # linkedin: param location
 max_pages: 1
@@ -63,13 +25,8 @@ linkedin_request_delay: 20   # detik antar request LinkedIn (discover & enrich)
 
 # Filter awal (dipakai scoring, bukan pembuangan final)
 must_include_title: []
-exclude_title:               # dibuang saat discovery (batas kata, bukan substring)
-  - intern
-  - magang
-  - freelance
+exclude_title:               # dibuang saat pencarian (batas kata, bukan substring)
   - commission only
-  - part-time
-  - fresh graduate
 
 # Batas lamaran otomatis per 24 jam (proteksi akun; dihitung semua portal).
 # Mulai kecil (15-20). 0 = tidak boleh melamar sama sekali.

@@ -1,0 +1,36 @@
+# ============================================================
+#  PROFIL PELAMAR
+#  Cara termudah mengisi: dashboard.bat, menu Pengaturan.
+#  Bot menolak melamar selama masih ada yang belum diisi.
+#  Cek dengan: .venv\Scripts\python.exe preflight.py
+# ============================================================
+
+nama: "Nama Lengkap Kamu"
+email: "emailkamu@gmail.com"
+telepon: "+62 8xx xxxx xxxx"
+cv_dir: "cv"                 # folder tempat taruh CV (jangan diubah)
+
+# Posisi yang kamu incar. Dipakai untuk skor, dan untuk kata kunci pencarian
+# kalau `keywords` di config.yaml kosong. Contoh: perawat, staf akuntansi
+target_roles: []
+
+tahun_pengalaman:            # angka; 0 kalau belum pernah kerja
+level: ""                    # junior | mid | senior
+
+# Skill yang benar-benar kamu kuasai dan ada di CV
+skills: []
+
+# Lowongan di luar daftar ini DILEWATI, kecuali remote. Kosong = semua lokasi.
+# "indonesia" di samping nama kota hanya berarti lowongan yang lokasinya tertulis
+# "Indonesia" saja. Matikan filter: filter_lokasi: false
+filter_lokasi: true
+lokasi_diterima: []
+
+gaji_minimum: 0              # lowongan bergaji JELAS di bawah ini dilewati (0 = tanpa filter)
+cover_letter_language: "id"  # id | en
+
+# Kata di judul lowongan yang bikin lowongan langsung dilewati
+# (contoh lain: magang, freelance, part-time)
+dealbreaker:
+  - "commission only"
+  - "unpaid"

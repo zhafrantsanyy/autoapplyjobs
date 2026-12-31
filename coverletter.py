@@ -169,23 +169,25 @@ def _compose_id(profile: dict, job: dict, cv_label: str, picks: list[str]) -> st
     who_sentence = f"Saya {who}" if who else "Saya"
     years_raw = profile.get("tahun_pengalaman")
     years = str(years_raw).strip() if years_raw not in (None, "") else ""
-    pengalaman = f"dengan pengalaman sekitar {years} tahun " if years else "dengan pengalaman "
+    if years == "0":
+        intro = f"{who_sentence} ingin memulai karier di bidang {cv_label}."
+    else:
+        intro = (f"{who_sentence}, dengan pengalaman " + (f"sekitar {years} tahun " if years else "")
+                 + f"di bidang {cv_label}.")
     lines = [
-        f"Perihal: Lamaran {title} — {who_header}",
+        f"Perihal: Lamaran {title} - {who_header}",
         "",
         f"Kepada Tim Rekrutmen {company},",
         "",
-        f"{who_sentence}, {pengalaman}di bidang {cv_label}. Saya tertarik pada posisi {title} karena "
-        "pekerjaannya sejalan dengan yang saya kerjakan sehari-hari: membangun sistem yang "
-        "terukur, bukan sekadar menjalankan tugas.",
+        f"{intro} Saya ingin melamar posisi {title} di {company}."
+        + (" Beberapa hal dari CV saya yang relevan:" if picks else ""),
         "",
     ]
     lines += [_bullet_line(p) for p in picks]
     lines += [
         "",
-        "Saya terbiasa bekerja lintas fungsi dan mengambil keputusan berdasarkan data, "
-        "termasuk menyiapkan pekerjaan yang bisa diverifikasi hasilnya. Saya senang bila "
-        "bisa membahas bagaimana cara kerja ini bisa membantu tim Anda.",
+        "Detail lengkapnya ada di CV saya. Saya senang bila ada kesempatan wawancara untuk "
+        "membahas bagaimana saya bisa membantu tim Anda.",
         "",
         "Terima kasih atas waktu dan pertimbangannya.",
         "",
@@ -203,24 +205,26 @@ def _compose_en(profile: dict, job: dict, cv_label: str, picks: list[str]) -> st
     years_raw = profile.get("tahun_pengalaman")
     years = str(years_raw).strip() if years_raw not in (None, "") else ""
     intro = (f"I am {who}, " if who else "")
-    intro += (f"with about {years} years of experience in {cv_label}." if years
-              else f"with hands-on experience in {cv_label}.")
+    if years == "0":
+        intro += f"looking to start my career in {cv_label}."
+    else:
+        intro += (f"with about {years} years of experience in {cv_label}." if years
+                  else f"with experience in {cv_label}.")
     intro = intro[0].upper() + intro[1:]
     lines = [
-        f"Subject: Application for {title} — {who or 'Candidate'}",
+        f"Subject: Application for {title} - {who or 'Candidate'}",
         "",
         f"Dear {company} Hiring Team,",
         "",
-        f"{intro} I am interested in the {title} role because the work aligns closely with "
-        "what I do every day: building measurable systems rather than just completing tasks.",
+        f"{intro} I would like to apply for the {title} role at {company}."
+        + (" Some relevant points from my resume:" if picks else ""),
         "",
     ]
     lines += [_bullet_line(p) for p in picks]
     lines += [
         "",
-        "I am used to working cross-functionally and making data-driven decisions, including "
-        "preparing work that can be verified by its results. I would welcome the chance to "
-        "discuss how this way of working can support your team.",
+        "My resume has the full details. I would welcome an interview to discuss how I can "
+        "support your team.",
         "",
         "Thank you for your time and consideration.",
         "",

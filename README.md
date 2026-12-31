@@ -8,6 +8,69 @@ CV kamu, membuat surat lamaran, lalu melamar otomatis.
 Semua jalan di **laptop kamu sendiri** (Windows). Tidak butuh VPS, tidak butuh
 server, tidak butuh langganan apa pun.
 
+**Cara termudah: pasang aplikasinya.** Buka `AutoApply-Setup.exe`, lalu ikuti
+langkah di layar. Tidak perlu memasang Python; yang dibutuhkan hanya Google Chrome.
+Lihat [Aplikasi Windows](#aplikasi-windows).
+
+**Dari kode sumber:** jalankan `setup.bat` sekali, lalu
+double-click **`dashboard.bat`**. Semua langkah di bawah (isi profil, unggah CV,
+buka Chrome, jalankan bot, pantau lamaran) bisa dilakukan dari browser.
+Lihat [bagian 0](#0-dashboard).
+
+---
+
+## 0. Dashboard
+
+Double-click **`dashboard.bat`**, browser terbuka ke `http://127.0.0.1:8765`.
+Biarkan jendela hitamnya terbuka selama dipakai.
+
+| Menu | Isinya |
+|---|---|
+| Ringkasan | Daftar persiapan, kuota 24 jam, tombol jalankan/hentikan bot, log langsung, grafik 14 hari |
+| Lamaran | Yang perlu tindakanmu (kirim LinkedIn, tinjau, lamar manual), terkirim, follow up, gagal, unduh Excel |
+| Lowongan | Semua lowongan dengan skor, pencarian, detail, surat lamaran, dan tombol Lewati |
+| Pertanyaan | Pertanyaan screening yang membuat bot berhenti. Jawab di sini, aturannya masuk ke `screening.yaml` |
+| Pengaturan | Isi `profile.yaml`, `screening.yaml`, `config.yaml`, dan unggah CV lewat formulir |
+
+Yang perlu diketahui:
+
+- **Cari dan lamar** menjalankan langkah yang sama dengan `jalan.bat`.
+  **Cari saja** berhenti sebelum melamar. **Uji coba** mengisi satu formulir
+  JobStreet tanpa mengirim.
+- Lamaran LinkedIn tetap hanya terkirim atas persetujuanmu: **Kirim lamaran** untuk satu
+  lowongan, atau **Kirim semua** untuk antrean yang sudah kamu cek. Kirim semua memberi
+  jeda 1 sampai 2,5 menit antar lamaran, mengikuti kuota harian, dan berhenti kalau ada
+  hasil yang tidak pasti (misalnya captcha).
+- **Hentikan** menunggu lamaran yang sedang diisi selesai dan tercatat dulu.
+  Menutup paksa jendela hitamnya bisa membuat lamaran terkirim tapi tidak tercatat.
+- Lowongan yang tertahan pertanyaan dicoba lagi otomatis setelah kamu menjawabnya.
+  **Antrekan lagi** di menu Lamaran memaksa coba ulang, termasuk untuk yang gagal teknis.
+- Dashboard hanya bisa dibuka dari laptop ini dan tidak punya opsi untuk dibuka ke jaringan.
+- File YAML tetap bisa diedit manual. Sebelum menyimpan, dashboard membuat cadangan
+  `*.bak-dash-*` (10 terbaru).
+
+Kalau port 8765 terpakai aplikasi lain, dashboard otomatis memakai port berikutnya.
+
+---
+
+### Aplikasi Windows
+
+1. Buka `AutoApply-Setup.exe`. Kalau Windows menampilkan "Windows protected your PC",
+   klik **More info** lalu **Run anyway** (aplikasinya belum ditandatangani secara digital).
+2. AutoApply terbuka di browser, dengan jendela hitam yang harus tetap terbuka.
+3. Ikuti daftar **Siapkan dulu**: isi profil, unggah CV, lalu buka Chrome bot dan login
+   JobStreet serta LinkedIn dengan akunmu sendiri.
+
+Isian, CV, dan riwayat lamaran tersimpan di `%LOCALAPPDATA%\AutoApply`, terpisah dari
+programnya, jadi aman saat memasang versi baru atau uninstall.
+
+**Membagikan ke teman:** kirim file `AutoApply-Setup.exe` saja. Jangan mengirim folder
+AutoApply yang sudah kamu pakai, karena isinya data pribadimu.
+
+**Membuat installer baru:** GitHub Actions ("Aplikasi Windows") membangun dan mengujinya di
+setiap pull request; hasilnya ada di bagian Artifacts. Untuk rilis, push tag seperti
+`v1.0.0` dan installer muncul di halaman Releases.
+
 ---
 
 ## 1. Yang kamu butuhkan
@@ -37,14 +100,18 @@ Isi folder:
 ```
 autoapply/
 ├─ setup.bat            ← install kebutuhan (sekali saja)
+├─ dashboard.bat        ← buka dashboard di browser
+├─ dashboard.py, dash_*.py, dashboard_ui/ ← kode dashboard
+├─ autoapply_app.py, packaging/ ← aplikasi & installer Windows
 ├─ start-chrome.bat     ← buka Chrome untuk bot
 ├─ jalan.bat            ← jalankan seluruh pipeline
 ├─ preflight.py         ← cek konfigurasi sebelum melamar
 ├─ core.py              ← modul bersama: DB, migrasi, kuota, util, validasi
 ├─ tracker.py           ← helper laporan (Excel & Google Sheets)
-├─ profile.yaml         ← EDIT: profil & skill kamu
-├─ screening.yaml       ← EDIT: jawaban pertanyaan screening
-├─ config.yaml          ← pengaturan pencarian, batas harian, jeda LinkedIn
+├─ templates/           ← contoh kosong untuk tiga file di bawah
+├─ profile.yaml         ← EDIT: profil & skill kamu (dibuat otomatis)
+├─ screening.yaml       ← EDIT: jawaban pertanyaan screening (dibuat otomatis)
+├─ config.yaml          ← pencarian, batas harian, jeda LinkedIn (dibuat otomatis)
 ├─ requirements.txt     ← daftar library
 ├─ cv/                  ← TARUH file PDF CV kamu di sini
 ├─ out/                 ← hasil: surat lamaran, screenshot bukti
@@ -114,7 +181,8 @@ Di jendela Chrome itu:
 
 ## 5. Isi profil kamu — `profile.yaml`
 
-Buka dengan Notepad / VS Code. Ganti minimal:
+File ini dibuat otomatis dari `templates/` saat pertama dijalankan (`setup.bat`),
+dan tidak ikut Git. Buka dengan Notepad / VS Code. Isi minimal (contoh):
 
 ```yaml
 nama: "Nama Lengkap Kamu"
@@ -122,16 +190,16 @@ email: "emailkamu@gmail.com"
 telepon: "+62 8xx xxxx xxxx"
 
 target_roles:          # posisi yang kamu cari
-  - digital marketing
-  - seo specialist
+  - staf akuntansi
+  - accounting staff
 
 tahun_pengalaman: 2
 level: "mid"           # junior | mid | senior
 
 skills:                # skill kamu, makin sesuai CV makin bagus skornya
-  - python
-  - seo
-  - google ads
+  - pembukuan
+  - excel
+  - accurate
 
 lokasi_diterima:       # kota yang kamu mau; di luar ini DILEWATI (kecuali remote)
   - jakarta
@@ -174,13 +242,7 @@ Ini aturan untuk menjawab pertanyaan yang muncul saat melamar
 | `qualification_text` | pendidikan terakhir, mis. `"Bachelor Degree (S1)"` |
 | `current_salary_text` | gaji saat ini/terakhir (kosong = bot berhenti kalau ditanya) |
 | `skill_years` | lama pengalaman per skill, mis. `seo: 2` (opsional) |
-| `GANTI: jurusan kuliah` | jurusanmu |
-| `- match: "^school"` → `value:` | nama universitasmu |
-| `current company` → `value:` | nama perusahaan kamu sekarang |
-| `current title` → `value:` | jabatan kamu sekarang |
-| `current location` → `value:` | kota kamu |
-| `GANTI: headline LinkedIn...`, `GANTI: ringkasan profil...`, `GANTI: satu kalimat...` | headline, ringkasan, pengalaman singkat (atau pakai `quickstart.py`) |
-| `https://.../USERNAME`, `https://example.com` | URL LinkedIn/GitHub/portfolio (boleh `N/A`) |
+| Semua `value: "GANTI: ..."` | jawabanmu untuk hal yang disebut di teksnya: domisili, pendidikan, bahasa, kesediaan lembur, URL profil, dan lainnya (boleh `N/A`) |
 
 **Cara kerja aturannya:**
 
@@ -193,7 +255,7 @@ Ini aturan untuk menjawab pertanyaan yang muncul saat melamar
   (tidak pernah di-fallback), mis. pertanyaan EEO/data pribadi (agama, gender,
   tanggal lahir, disabilitas, KTP/NPWP, sponsorship visa), SIM, gaji yang
   dipotong. Tambah pola lain di sini kalau perlu.
-- Klaim skill (`value: "skill:seo"`) dijawab "Yes" **hanya** kalau skill itu ada di
+- "Punya pengalaman X?" (`value: skill`, atau `value: "skill:seo"` untuk skill tertentu) dijawab "Yes" **hanya** kalau skill itu ada di
   `profile.yaml`. "Berapa tahun pengalaman X" juga berhenti kalau X tidak ada di
   `skill_years`, `skills`, maupun `target_roles`.
 - Pertanyaan centang ("tools apa yang kamu kuasai?") hanya mencentang yang ada di
@@ -310,6 +372,8 @@ LinkedIn **tidak** dikirim otomatis. Bot menyiapkan sampai halaman Review
 .venv\Scripts\python.exe apply_linkedin.py --approve <JOB_ID>
 ```
 
+- `--approve-many ID1,ID2` mengirim beberapa sekaligus dengan jeda acak (`--min-gap`/`--max-gap`,
+  default 60 sampai 150 detik).
 - Tab Chrome untuk lowongan yang siap di-approve (`queued`) dibiarkan terbuka.
 - Lowongan `needs_review` juga meninggalkan tab terbuka supaya bisa dijawab manual;
   setelah aturan/profil diubah, `--queue` berikutnya otomatis mencoba ulang. Tanpa
@@ -477,10 +541,14 @@ wajib cocok dan file state dihapus setelah dipakai. Jangan pernah push token ke 
 
 ### Update dari versi lama
 
+`profile.yaml`, `screening.yaml`, dan `config.yaml` sekarang tidak ikut Git. Kalau kamu
+sudah mengisinya, **salin dulu ketiganya ke luar folder** sebelum `git pull` atau
+menimpa folder, lalu kembalikan `profile.yaml` dan `config.yaml` setelahnya.
+
 `screening.yaml` versi lama menjawab "Yes" untuk banyak hal yang belum tentu benar
 (PLC/SCADA, IoT, LLM di produksi, izin kerja di negara mana pun). Kalau kamu sudah
-mengisi file lama, jangan dipakai lagi: ambil versi baru lalu isi ulang dengan
-`quickstart.py`. Cek juga lamaran lama berstatus `submitted`, karena versi lama bisa
+mengisi file lama, jangan dipakai lagi: biarkan versi baru dibuat otomatis lalu isi ulang lewat
+dashboard. Cek juga lamaran lama berstatus `submitted`, karena versi lama bisa
 mencatatnya walau sebenarnya gagal.
 
 ---
@@ -502,10 +570,9 @@ mencatatnya walau sebenarnya gagal.
   (`external_site`) — itu tanda harus dilamar manual. Waspadai juga lowongan
   yang meminta biaya pendaftaran / kontak hanya via WhatsApp/Telegram.
 - File CV, `profile.yaml`, `screening.yaml`, token Google, dan database ada di
-  laptop kamu saja. `profile.yaml` & `screening.yaml` adalah TEMPLATE yang
-  di-track git — setelah diisi data asli (nama, email, telepon, gaji, perusahaan),
-  JANGAN push ke repo publik. File sensitif lain (`data/`, `out/`, `.venv/`,
-  token, backup `*.bak-*`) sudah di-gitignore.
+  laptop kamu saja dan sudah di-gitignore. Yang ikut Git hanya contoh kosong di
+  `templates/`. **Jangan mengirim folder yang sudah kamu pakai ke orang lain**: isinya
+  data pribadimu.
 
 ---
 
@@ -589,6 +656,7 @@ Semua dijalankan dari folder `autoapply`, pakai `.venv\Scripts\python.exe`.
 .venv\Scripts\python.exe apply_linkedin.py --queue 3 --min-score 45
 .venv\Scripts\python.exe apply_linkedin.py --list
 .venv\Scripts\python.exe apply_linkedin.py --approve <JOB_ID>
+.venv\Scripts\python.exe apply_linkedin.py --approve-many <ID1>,<ID2>
 
 # Nilai ulang & surat
 .venv\Scripts\python.exe score.py --rescore --top 10

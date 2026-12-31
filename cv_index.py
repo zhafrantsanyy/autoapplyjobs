@@ -32,6 +32,7 @@ DB = core.DB
 CV_DIR = core.CV_DIR
 OVERRIDES = CV_DIR / "cvs.yaml"
 SCHEMA = core.SCHEMA
+CV_SUFFIXES = (".pdf", ".docx", ".txt", ".md")
 
 SKILL_VOCAB = [
     "sql", "mysql", "postgresql", "bigquery", "python", "pandas", "numpy", "r studio",
@@ -98,6 +99,20 @@ def _as_list(val) -> list[str]:
     return []
 
 
+def cv_files() -> list[Path]:
+    """File CV di folder cv/ (README.txt bawaan adalah petunjuk, bukan CV)."""
+    if not CV_DIR.exists():
+        return []
+    return sorted(p for p in CV_DIR.iterdir()
+                  if p.suffix.lower() in CV_SUFFIXES and p.name.lower() != "readme.txt")
+
+
+def with_profile_terms(vocab: list[str], terms) -> list[str]:
+    """Istilah dari profil dulu, lalu kosakata bawaan (yang condong ke bidang digital)."""
+    own = [re.sub(r"\s+", " ", str(t)).strip().lower() for t in terms or []]
+    return list(dict.fromkeys([t for t in own if t] + vocab))
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--scan", action="store_true")
@@ -131,7 +146,19 @@ def main() -> int:
 
     overrides = core.load_yaml(OVERRIDES) if OVERRIDES.exists() else {}
 
-    files = sorted(p for p in CV_DIR.iterdir() if p.suffix.lower() in {".pdf", ".docx", ".txt", ".md"})
+    profile = core.load_profile()
+    role_vocab = with_profile_terms(ROLE_VOCAB, profile.get("target_roles"))
+    skill_vocab = with_profile_terms(SKILL_VOCAB, profile.get("skills"))
+    # dipakai di surat ("di bidang ...") kalau tidak ada posisi yang terdeteksi di CV
+    fallback_role = [str(r) for r in (profile.get("target_roles") or [])[:1]]
+
+    files = cv_files()
+    # file yang sudah dihapus (atau README yang dulu ikut terindeks) tidak boleh terpilih sebagai CV
+    names = {f.name for f in files}
+    for (key,) in conn.execute("SELECT cv_key FROM cvs").fetchall():
+        if key not in names:
+            conn.execute("DELETE FROM cvs WHERE cv_key=?", (key,))
+    conn.commit()
     if not files:
         print(f"Tidak ada file CV di {CV_DIR}. Taruh PDF-nya dulu.")
         return 1
@@ -147,8 +174,8 @@ def main() -> int:
             print(f"  ! {f.name}: teks terlalu pendek ({len(text)} char) — mungkin scan gambar, butuh OCR")
             continue
         ov = overrides.get(f.name) if isinstance(overrides.get(f.name), dict) else {}
-        roles = _as_list(ov.get("roles")) or detect(text, ROLE_VOCAB)
-        skills = _as_list(ov.get("skills")) or detect(text, SKILL_VOCAB)
+        roles = _as_list(ov.get("roles")) or detect(text, role_vocab)
+        skills = _as_list(ov.get("skills")) or detect(text, skill_vocab)
         conn.execute(
             "INSERT INTO cvs (cv_key,path,label,roles,skills,level,chars,text,indexed_at)"
             " VALUES (?,?,?,?,?,?,?,?,?)"
@@ -158,7 +185,7 @@ def main() -> int:
             (
                 f.name,
                 str(f),
-                ov.get("label") or guess_label(roles, f.name),
+                ov.get("label") or guess_label(roles or fallback_role, f.name),
                 json.dumps(roles),
                 json.dumps(skills),
                 ov.get("level"),

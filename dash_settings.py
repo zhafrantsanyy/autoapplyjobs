@@ -1,0 +1,485 @@
+#!/usr/bin/env python3
+"""Baca & tulis profile.yaml / screening.yaml / config.yaml untuk dashboard.
+
+Penyuntingan dilakukan di posisi nilai yang tepat (lewat posisi node YAML) supaya
+komentar di file tetap ada. Setiap hasil dicek ulang: kalau isi file setelah
+disunting tidak persis seperti yang diharapkan, file tidak ditulis.
+"""
+from __future__ import annotations
+
+import copy
+import json
+import re
+import shutil
+import threading
+import time
+from pathlib import Path
+
+import yaml
+
+import core
+
+KEEP_BACKUPS = 10
+PORTALS = ("linkedin", "dealls", "kalibrr", "karirhub", "himalayas")
+MIN_LINKEDIN_DELAY = 10
+
+_LOCK = threading.Lock()
+
+
+class SettingsError(ValueError):
+    """Masukan tidak valid; pesannya aman ditampilkan ke pengguna."""
+
+
+# ------------------------------------------------------------------ edit teks YAML
+def _root(text: str) -> yaml.MappingNode | None:
+    node = yaml.compose(text, Loader=yaml.SafeLoader)
+    return node if isinstance(node, yaml.MappingNode) else None
+
+
+def _child(node: yaml.MappingNode | None, key: str) -> yaml.Node | None:
+    found = None
+    for k, v in (node.value if node is not None else []):
+        if k.value == key:
+            found = v          # sama seperti yaml.safe_load: kunci terakhir menang
+    return found
+
+
+def _dump(value) -> str:
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _splice(text: str, node: yaml.Node, new: str) -> str:
+    start, end = node.start_mark.index, node.end_mark.index
+    pad = " " if start == end else ""
+    return text[:start] + pad + new + text[end:]
+
+
+def _append(text: str, block: str) -> str:
+    if text and not text.endswith("\n"):
+        text += "\n"
+    return text + block
+
+
+def _line_start(text: str, index: int) -> int:
+    return text.rfind("\n", 0, index) + 1
+
+
+def _line_end(text: str, index: int) -> int:
+    pos = text.find("\n", index)
+    return len(text) if pos < 0 else pos
+
+
+def set_scalar(text: str, key: str, value) -> str:
+    node = _child(_root(text), key)
+    if node is None:
+        return _append(text, f"{key}: {_dump(value)}\n")
+    return _splice(text, node, _dump(value))
+
+
+def set_list(text: str, key: str, items: list[str]) -> str:
+    node = _child(_root(text), key)
+    if node is None:
+        return _append(text, f"{key}: {_dump(items)}\n")
+    is_block = isinstance(node, yaml.SequenceNode) and not node.flow_style and node.value
+    if not is_block:
+        return _splice(text, node, _dump(items))
+    start = _line_start(text, node.value[0].start_mark.index)
+    end = _line_end(text, node.value[-1].end_mark.index)
+    if not items:
+        # `key:` tanpa isi = null, jadi tulis [] eksplisit di baris kuncinya
+        colon = text.rfind(":", 0, start)
+        return text[:colon + 1] + " []" + text[colon + 1:start].rstrip("\n") + text[end:]
+    indent = " " * node.start_mark.column
+    old = text[start:end].split("\n")
+    comments = [ln for ln in old if ln.lstrip().startswith("#")]
+    return text[:start] + "\n".join([f"{indent}- {_dump(i)}" for i in items] + comments) + text[end:]
+
+
+def set_rule_value(text: str, index: int, value: str) -> str:
+    rules = _child(_root(text), "rules")
+    if not isinstance(rules, yaml.SequenceNode) or not 0 <= index < len(rules.value):
+        raise SettingsError("Aturan tidak ditemukan. Muat ulang halaman.")
+    node = _child(rules.value[index], "value")
+    if node is None:
+        raise SettingsError("Aturan ini tidak punya 'value'. Perbaiki di screening.yaml.")
+    return _splice(text, node, _dump(value))
+
+
+def insert_rule(text: str, match: str, value: str) -> str:
+    """Sisipkan aturan di urutan pertama (aturan pertama yang cocok menang)."""
+    rules = _child(_root(text), "rules")
+    if rules is None:
+        return _append(text, f"rules:\n  - match: {_dump(match)}\n    value: {_dump(value)}\n")
+    if not isinstance(rules, yaml.SequenceNode) or rules.flow_style or not rules.value:
+        if isinstance(rules, yaml.SequenceNode) and not rules.value:
+            return _splice(text, rules, _dump([{"match": match, "value": value}]))
+        raise SettingsError("Format 'rules' di screening.yaml tidak bisa disunting dari dashboard.")
+    pos = _line_start(text, rules.value[0].start_mark.index)
+    pad = " " * rules.start_mark.column
+    return text[:pos] + f"{pad}- match: {_dump(match)}\n{pad}  value: {_dump(value)}\n" + text[pos:]
+
+
+# ------------------------------------------------------------------ simpan
+def _backup(path: Path) -> None:
+    bak = path.with_name(f"{path.name}.bak-dash-{time.strftime('%Y%m%d-%H%M%S')}")
+    if not bak.exists():
+        shutil.copy2(path, bak)
+        core.harden_file(bak)
+    old = sorted(path.parent.glob(f"{path.name}.bak-dash-*"))[:-KEEP_BACKUPS]
+    for p in old:
+        try:
+            p.unlink()
+        except OSError:
+            pass
+
+
+def _parse(text: str, name: str) -> dict:
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise SettingsError(f"{name} tidak bisa dibaca (format YAML rusak): {str(exc)[:200]}") from exc
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        raise SettingsError(f"{name} harus berisi pasangan kunci: nilai")
+    return data
+
+
+def _commit(name: str, text: str, new: str, expected: dict) -> bool:
+    if new == text:
+        return False
+    try:
+        ok = yaml.safe_load(new) == expected
+    except yaml.YAMLError:
+        ok = False
+    if not ok:
+        raise SettingsError(f"{name} tidak diubah: strukturnya tidak bisa disunting otomatis. "
+                            "Edit file itu langsung.")
+    path = core.HERE / name
+    _backup(path)
+    core.write_private(path, new)
+    return True
+
+
+def _read(name: str) -> tuple[str, dict]:
+    core.ensure_user_files()
+    path = core.HERE / name
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    if not path.exists():
+        raise SettingsError(f"{name} tidak ditemukan di folder AutoApply.")
+    return text, _parse(text, name)
+
+
+def _apply_keys(name: str, changes: dict) -> bool:
+    with _LOCK:
+        text, data = _read(name)
+        new, expected = text, copy.deepcopy(data)
+        for key, value in changes.items():
+            if key in expected and expected[key] == value:
+                continue
+            new = set_list(new, key, value) if isinstance(value, list) else set_scalar(new, key, value)
+            expected[key] = value
+        return _commit(name, text, new, expected)
+
+
+# ------------------------------------------------------------------ validasi masukan
+def _text(value, label: str, limit: int = 1000) -> str:
+    out = re.sub(r"\s+", " ", str(value if value is not None else "")).strip()
+    if len(out) > limit:
+        raise SettingsError(f"{label} terlalu panjang (maksimal {limit} karakter)")
+    return out
+
+
+def _number(value, label: str, low: int = 0, high: int = 10**12) -> int:
+    raw = str(value if value is not None else "").strip()
+    if not re.fullmatch(r"\d+", raw):
+        raise SettingsError(f"{label} harus angka bulat tanpa titik atau koma")
+    num = int(raw)
+    if not low <= num <= high:
+        raise SettingsError(f"{label} harus antara {low} dan {high}")
+    return num
+
+
+def _items(value, label: str) -> list[str]:
+    if not isinstance(value, list):
+        raise SettingsError(f"{label} harus berupa daftar")
+    out: list[str] = []
+    for item in value:
+        s = _text(item, label, 200)
+        if s and s.lower() not in {o.lower() for o in out}:
+            out.append(s)
+    return out
+
+
+def _choice(value, label: str, options: tuple[str, ...]) -> str:
+    if value not in options:
+        raise SettingsError(f"{label} harus salah satu dari: {', '.join(options)}")
+    return value
+
+
+def _salary_key(profile: dict) -> str:
+    """Kunci gaji minimum yang benar-benar dipakai score.py."""
+    return "salary_min_idr" if profile.get("salary_min_idr") not in (None, "") else "gaji_minimum"
+
+
+# ------------------------------------------------------------------ profile.yaml
+def read_profile() -> dict:
+    p = _read("profile.yaml")[1]
+
+    def text(key: str) -> str:
+        val = str(p.get(key) if p.get(key) is not None else "")
+        return "" if core.is_placeholder(val) else val
+
+    out = {k: text(k) for k in ("nama", "email", "telepon", "level", "cover_letter_language")}
+    out["tahun_pengalaman"] = p.get("tahun_pengalaman")
+    out["gaji_minimum"] = p.get(_salary_key(p)) or 0
+    for key in ("target_roles", "skills", "lokasi_diterima", "dealbreaker"):
+        val = p.get(key)
+        out[key] = [str(v) for v in val] if isinstance(val, list) else []
+    return out
+
+
+def save_profile(form: dict) -> bool:
+    current = _read("profile.yaml")[1]
+    ch: dict = {}
+    for key, label in (("nama", "Nama"), ("email", "Email"), ("telepon", "Telepon")):
+        if key in form:
+            val = _text(form[key], label, 200)
+            if not val:
+                raise SettingsError(f"{label} wajib diisi")
+            ch[key] = val
+    if "email" in ch and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", ch["email"]):
+        raise SettingsError("Email tidak valid")
+    if "tahun_pengalaman" in form:
+        ch["tahun_pengalaman"] = _number(form["tahun_pengalaman"], "Tahun pengalaman", 0, 60)
+    if "level" in form:
+        ch["level"] = _choice(form["level"], "Level", ("junior", "mid", "senior"))
+    if "cover_letter_language" in form:
+        ch["cover_letter_language"] = _choice(form["cover_letter_language"], "Bahasa surat", ("id", "en"))
+    if "gaji_minimum" in form:
+        ch[_salary_key(current)] = _number(form["gaji_minimum"], "Gaji minimum")
+    for key, label in (("target_roles", "Posisi target"), ("skills", "Skill"),
+                       ("lokasi_diterima", "Lokasi"), ("dealbreaker", "Kata yang dilewati")):
+        if key in form:
+            ch[key] = _items(form[key], label)
+            if not ch[key] and key in ("target_roles", "skills"):
+                raise SettingsError(f"{label} minimal satu")
+    changed = _apply_keys("profile.yaml", ch)
+    if "tahun_pengalaman" in ch:
+        # satu isian untuk dua file; teks yang disunting sendiri tidak ditimpa
+        old = str(_read("screening.yaml")[1].get("years_experience_text") or "")
+        if not _real(old) or current.get("tahun_pengalaman") != ch["tahun_pengalaman"]:
+            changed |= _apply_keys("screening.yaml",
+                                   {"years_experience_text": years_text(ch["tahun_pengalaman"])})
+    return changed
+
+
+# ------------------------------------------------------------------ config.yaml
+def read_config() -> dict:
+    c = _read("config.yaml")[1]
+    delay = c.get("linkedin_request_delay")
+    return {
+        "keywords": [str(k) for k in c.get("keywords") or []],
+        "exclude_title": [str(k) for k in c.get("exclude_title") or []],
+        "portals": [str(k) for k in c.get("portals") or []],
+        "location": str(c.get("location") or ""),
+        "daily_apply_limit": core.daily_cap(c),
+        "linkedin_request_delay": 20 if delay is None else delay,
+        "portal_options": list(PORTALS),
+    }
+
+
+def save_config(form: dict) -> bool:
+    current = _read("config.yaml")[1]
+    ch: dict = {}
+    if "keywords" in form:
+        ch["keywords"] = _items(form["keywords"], "Kata kunci")
+    if "exclude_title" in form:
+        ch["exclude_title"] = _items(form["exclude_title"], "Judul yang dibuang")
+    if "portals" in form:
+        picked = _items(form["portals"], "Portal")
+        for p in picked:
+            _choice(p, "Portal", PORTALS + ("jobstreet",))
+        ch["portals"] = picked
+    if "location" in form:
+        ch["location"] = _text(form["location"], "Lokasi", 100)
+    if "daily_apply_limit" in form:
+        ch["daily_apply_limit"] = _number(form["daily_apply_limit"], "Batas harian", 0, 100)
+    delay = form.get("linkedin_request_delay")
+    if delay is not None and str(delay) != str(current.get("linkedin_request_delay")):
+        ch["linkedin_request_delay"] = _number(delay, "Jeda LinkedIn", MIN_LINKEDIN_DELAY, 600)
+    return _apply_keys("config.yaml", ch)
+
+
+# ------------------------------------------------------------------ screening.yaml
+# isian form → potongan teks `match` dari aturan yang nilainya diatur isian itu
+RULE_FIELDS: dict[str, tuple[str, ...]] = {
+    "headline": ("linkedin headline",),
+    "summary": ("profile summary",),
+    "relevant_experience": ("describe your relevant experience",),
+    "linkedin_url": ("linkedin url",),
+    "github_url": ("github url",),
+    "portfolio_url": ("portfolio url", "blog or portfolio"),
+    "university": ("^school",),
+    "study_field": ("^discipline",),
+    "current_company": ("current company",),
+    "current_title": ("current (job )?title",),
+    "current_location": ("current location",),
+    "nationality": ("right to work",),
+    "work_permit": ("bekerja di indonesia",),
+    "notice_period": ("notice period", "kapan (bisa|dapat) mulai"),
+    "english_level": ("english proficiency", "proficiency in english", "rate your english"),
+    "indonesian_level": ("proficiency in indonesian",),
+    "willing_relocate": ("relokasi|berpindah",),
+    "willing_onsite": ("work from office",),
+    "willing_overtime": ("lembur",),
+    "willing_travel": ("business trip|",),
+}
+# gaji disimpan sebagai teks rupiah; aturan lama yang menulis angka langsung ikut diperbarui
+SALARY_FIELDS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "expected_salary": ("expected_salary_text", ("desired salary", "take home pay")),
+    "current_salary": ("current_salary_text", ("last salary received", "current monthly (gross )?salary")),
+}
+_NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)*")
+
+
+def _rules(screen: dict) -> list[dict]:
+    rules = screen.get("rules")
+    return [r if isinstance(r, dict) else {} for r in rules] if isinstance(rules, list) else []
+
+
+def _rule_indexes(rules: list[dict], keys: tuple[str, ...]) -> list[int]:
+    return [i for i, r in enumerate(rules) if any(k in str(r.get("match") or "") for k in keys)]
+
+
+def _real(value) -> str:
+    """Nilai untuk ditampilkan di form; teks contoh dianggap kosong."""
+    text = "" if value is None else str(value)
+    return "" if core.is_placeholder(text) else text
+
+
+def read_screening() -> dict:
+    s = _read("screening.yaml")[1]
+    rules = _rules(s)
+    form: dict = {"qualification_text": _real(s.get("qualification_text"))}
+    for field, (key, _old) in SALARY_FIELDS.items():
+        form[field] = core.salary_digits(_real(s.get(key)))
+    for field, keys in RULE_FIELDS.items():
+        idx = _rule_indexes(rules, keys)
+        # None = aturannya tidak ada di file, isian disembunyikan
+        form[field] = _real(rules[idx[0]].get("value")) if idx else None
+    return {
+        "form": form,
+        "rules": [{"index": i, "match": str(r.get("match") or ""), "value": str(r.get("value", "")),
+                   "placeholder": core.is_placeholder(str(r.get("value", "")))}
+                  for i, r in enumerate(rules)],
+        "positive_fallback": bool(s.get("positive_fallback", False)),
+    }
+
+
+def rupiah(amount: int) -> str:
+    return "Rp " + f"{amount:,}".replace(",", ".")
+
+
+def fill_screening(text: str, form: dict) -> tuple[str, dict]:
+    """Terapkan isian form ke isi screening.yaml → (teks baru, isi yang diharapkan).
+
+    Isian kosong berarti belum diisi: nilai lama dibiarkan, kecuali gaji saat ini yang
+    memang boleh kosong (bot berhenti kalau ditanya).
+    """
+    data = _parse(text, "screening.yaml")
+    expected, rules = copy.deepcopy(data), _rules(data)
+    top: dict[str, str] = {}
+    updates: dict[int, str] = {}
+
+    qualification = _text(form.get("qualification_text"), "Pendidikan terakhir", 200)
+    if qualification:
+        top["qualification_text"] = qualification
+    for field, (key, old_rules) in SALARY_FIELDS.items():
+        raw = str(form.get(field) if form.get(field) is not None else "").strip()
+        if raw:
+            amount = _number(raw, "Gaji")
+            top[key] = rupiah(amount)
+            for i in _rule_indexes(rules, old_rules):
+                old = str(rules[i].get("value") or "")
+                if _NUMBER_RE.search(old):
+                    updates[i] = _NUMBER_RE.sub(str(amount), old, count=1)
+        elif field == "current_salary" and field in form:
+            top[key] = ""
+    for field, keys in RULE_FIELDS.items():
+        val = _text(form.get(field), field)
+        if val:
+            updates.update({i: val for i in _rule_indexes(rules, keys)})
+
+    new = text
+    for key, val in top.items():
+        if expected.get(key) != val:
+            new = set_scalar(new, key, val)
+            expected[key] = val
+    for i, val in updates.items():
+        if rules[i].get("value") != val:
+            new = set_rule_value(new, i, val)
+            expected["rules"][i]["value"] = val
+    return new, expected
+
+
+def save_screening(form: dict) -> bool:
+    with _LOCK:
+        text, _data = _read("screening.yaml")
+        return _commit("screening.yaml", text, *fill_screening(text, form))
+
+
+def years_text(years: int) -> str:
+    return "1 year" if years == 1 else f"{years} years"
+
+
+def update_rule(index, match: str, value) -> bool:
+    val = _text(value, "Jawaban")
+    if not val:
+        raise SettingsError("Jawaban wajib diisi")
+    with _LOCK:
+        text, data = _read("screening.yaml")
+        rules = _rules(data)
+        if not isinstance(index, int) or not 0 <= index < len(rules) \
+                or str(rules[index].get("match") or "") != match:
+            raise SettingsError("screening.yaml sudah berubah. Muat ulang halaman lalu coba lagi.")
+        expected = copy.deepcopy(data)
+        expected["rules"][index]["value"] = val
+        return _commit("screening.yaml", text, set_rule_value(text, index, val), expected)
+
+
+def suggest_pattern(question: str) -> str:
+    """Pola regex literal untuk satu pertanyaan (tanda baca di ujung dibuang)."""
+    words = question.strip().rstrip("?*: ").split()
+    sep = " " if " ".join(question.split()) == question.strip() else r"\s+"
+    return sep.join(re.escape(w) for w in words)
+
+
+def add_rule(question: str, value, pattern: str = "") -> bool:
+    question = str(question or "").strip()
+    val = _text(value, "Jawaban")
+    if not question or not val:
+        raise SettingsError("Pertanyaan dan jawaban wajib diisi")
+    if core.is_placeholder(val):
+        raise SettingsError("Jawaban masih berupa teks contoh")
+    pattern = str(pattern or "").strip() or suggest_pattern(question)
+    try:
+        rx = re.compile(pattern, re.I)
+    except re.error as exc:
+        raise SettingsError(f"Pola tidak valid: {exc}") from exc
+    if rx.search(""):
+        raise SettingsError("Pola terlalu umum: cocok dengan semua pertanyaan")
+    if not rx.search(question):
+        raise SettingsError("Pola tidak cocok dengan pertanyaan ini")
+    with _LOCK:
+        text, data = _read("screening.yaml")
+        for topic in data.get("blocked_topics") or []:
+            try:
+                hit = re.search(str(topic), question, re.I)
+            except re.error:
+                hit = str(topic).lower() in question.lower()
+            if hit:
+                raise SettingsError("Pertanyaan ini masuk topik yang wajib dijawab manual (blocked_topics)")
+        expected = copy.deepcopy(data)
+        expected["rules"] = [{"match": pattern, "value": val}] + (data.get("rules") or [])
+        return _commit("screening.yaml", text, insert_rule(text, pattern, val), expected)

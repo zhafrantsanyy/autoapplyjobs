@@ -34,9 +34,11 @@ DB = core.DB
 PROFILE = HERE / "profile.yaml"
 
 _INDUSTRIAL = ("instrument", "plc", "maintenance", "mechanical", "electrical", "hvac", "cnc")
-_ADJACENT = ("analyst", "data", "business intelligence", "bi", "marketing", "content", "brand",
-             "growth", "operations", "product", "business development", "customer success",
-             "project", "automation")
+# kata jabatan umum: kesamaan di kata ini saja tidak berarti bidangnya sama
+_GENERIC_TITLE = set(
+    "senior junior mid sr jr staff staf specialist spesialis officer executive eksekutif manager "
+    "manajer lead leader head kepala supervisor coordinator koordinator assistant asisten engineer "
+    "consultant konsultan associate intern magang and dan of the di for untuk remote full part time".split())
 
 # padanan istilah umum (skill/role) supaya tidak gagal cocok hanya karena beda singkatan
 TERM_ALIASES = {
@@ -119,6 +121,17 @@ def job_text(job: dict) -> str:
     """Teks lowongan untuk matching skill: deskripsi lengkap diutamakan."""
     parts = [job.get("title") or "", job.get("description") or "", job.get("snippet") or ""]
     return " ".join(str(p) for p in parts if p)
+
+
+def related_title(title: str, roles: list[str]) -> bool:
+    """Judul berbagi kata bidang dengan salah satu posisi yang dicari (mis. "marketing")."""
+    words = {w for r in roles for w in norm(r).split()} - _GENERIC_TITLE
+    return any(core.phrase_in(w, title) for w in words)
+
+
+def _wants_industrial(p: dict) -> bool:
+    terms = [str(t) for key in ("target_roles", "skills") for t in p.get(key) or []]
+    return any(core.phrase_in(w, t) for w in _INDUSTRIAL for t in terms)
 
 
 def scam_flags(text: str) -> list[str]:
@@ -233,7 +246,7 @@ def score_job(job: dict, p: dict, now: datetime | None = None) -> tuple[float, s
     if hit_groups:
         hits = list(hit_groups.values())
         score += min(30, 6 * len(hits))
-        if not hit_roles and any(core.phrase_in(w, title) for w in _ADJACENT):
+        if not hit_roles and related_title(title, roles):
             score += 20
             reasons.append("role:adjacent")
         reasons.append("skill:" + "+".join(hits[:4]))
@@ -274,8 +287,9 @@ def score_job(job: dict, p: dict, now: datetime | None = None) -> tuple[float, s
             score -= 25
             reasons.append("penalti:seniority")
 
-    # automation industri (PLC/instrumentasi) bukan bidang AI automation — turunkan
-    if any(core.phrase_in(w, title_raw) for w in _INDUSTRIAL):
+    # pencari kerja automation software sering dapat lowongan automation industri
+    # (PLC/instrumentasi); turunkan, kecuali memang itu bidangnya
+    if any(core.phrase_in("automation", r) for r in roles) and not _wants_industrial(p) and any(core.phrase_in(w, title_raw) for w in _INDUSTRIAL):
         score -= 30
         reasons.append("penalti:industrial")
 
@@ -338,6 +352,19 @@ def pick_cv(job: dict, cvs: list[dict]) -> tuple[str | None, str]:
     return (best["key"] if best else None), (", ".join(best_hits[:4]) if best_hits else "")
 
 
+def choose_cv(job: dict, cvs: list[dict], p: dict) -> tuple[str | None, str]:
+    """pick_cv, ditambah: kalau CV cuma satu dan judulnya posisi yang dicari, pakai CV itu.
+
+    Deteksi skill dari teks CV tidak mengenal semua profesi, sedangkan lowongan
+    tanpa CV terpilih tidak akan pernah dilamar.
+    """
+    key, hits = pick_cv(job, cvs)
+    if key is None and len(cvs) == 1 \
+            and any(core.phrase_in(r, job.get("title") or "") for r in p.get("target_roles") or []):
+        return cvs[0]["key"], ""
+    return key, hits
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--top", type=int, default=20)
@@ -359,13 +386,13 @@ def main() -> int:
     scored = 0
     for r in rows:
         s, reason, skip = score_job(dict(r), p)
-        cv_key, cv_hits = pick_cv(dict(r), cvs)
+        cv_key, cv_hits = choose_cv(dict(r), cvs, p)
         # kalau sudah ada draft surat lamaran, jangan ganti CV (surat & CV harus sinkron)
         has_draft = conn.execute(
             "SELECT 1 FROM applications WHERE portal=? AND job_id=? AND result='draft' LIMIT 1",
             (r["portal"], r["job_id"]),
         ).fetchone()
-        if has_draft and r["cv_id"]:
+        if has_draft and r["cv_id"] in {c["key"] for c in cvs}:
             cv_key = r["cv_id"]
         if cv_hits:
             reason = f"{reason}; cv:{cv_hits}"

@@ -22,7 +22,6 @@ from __future__ import annotations
 import argparse
 import json
 import re
-from pathlib import Path
 from urllib.parse import urlparse
 
 from playwright.sync_api import sync_playwright
@@ -30,7 +29,7 @@ from playwright.sync_api import sync_playwright
 import core
 import matching
 
-HERE = Path(__file__).resolve().parent
+HERE = core.HERE
 DB = core.DB
 OUT = core.OUT
 CV_DIR = core.CV_DIR
@@ -441,7 +440,10 @@ def match_rule(question: str, screen: dict) -> str | None:
             if re.search(pat, q, re.I):
                 if rule.get("value") == "experience":
                     return matching.experience_answer(q, screen)
-                return resolve_value(rule.get("value", ""), screen)
+                if rule.get("value") == "skill":
+                    return "Yes" if matching.skill_claim(q, screen.get("known_terms")) else ""
+                value = resolve_value(rule.get("value", ""), screen)
+                return "" if core.is_placeholder(value) else value      # belum diisi = berhenti
         except re.error:
             continue
     return None
@@ -812,7 +814,7 @@ def main() -> int:
     with sync_playwright() as pw:
         browser = pw.chromium.connect_over_cdp(args.cdp, timeout=20000)
         if not browser.contexts:
-            log("Chrome tidak punya context/tab — buka Chrome bot dulu (start-chrome.bat)")
+            log("Chrome tidak punya context/tab — buka Chrome bot dulu")
             return 1
         page = browser.contexts[0].new_page()
         try:

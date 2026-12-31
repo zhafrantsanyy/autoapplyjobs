@@ -5,6 +5,11 @@ data/
 *.db-wal
 *.db-shm
 
+# isian pribadi; dibuat otomatis dari templates/ di laptop masing-masing
+/profile.yaml
+/screening.yaml
+/config.yaml
+
 # hasil: surat lamaran, screenshot bukti, brief, tracker
 out/*
 !out/briefs/
@@ -40,3 +45,8 @@ Thumbs.db
 
 # backup konfigurasi / database dari quickstart & migrasi
 *.bak-*
+
+# hasil build aplikasi
+/build/
+/dist/
+*.spec
