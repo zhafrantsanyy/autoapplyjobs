@@ -45,6 +45,7 @@ Yang perlu diketahui:
   Menutup paksa jendela hitamnya bisa membuat lamaran terkirim tapi tidak tercatat.
 - Lowongan yang tertahan pertanyaan dicoba lagi otomatis setelah kamu menjawabnya.
   **Antrekan lagi** di menu Lamaran memaksa coba ulang, termasuk untuk yang gagal teknis.
+  **Siapkan ulang** melakukan hal yang sama untuk LinkedIn, misalnya kalau tab Chrome-nya sudah tertutup.
 - Dashboard hanya bisa dibuka dari laptop ini dan tidak punya opsi untuk dibuka ke jaringan.
 - File YAML tetap bisa diedit manual. Sebelum menyimpan, dashboard membuat cadangan
   `*.bak-dash-*` (10 terbaru).
@@ -386,7 +387,8 @@ LinkedIn **tidak** dikirim otomatis. Bot menyiapkan sampai halaman Review
 - Screenshot bukti tersimpan di `out/li-done-<JOB_ID>.png`. Tanpa tulisan konfirmasi
   dari LinkedIn, status dicatat `submit_unconfirmed` (cek manual di My Jobs > Applied).
 - Kalau sesi Chrome ditutup/restart, antrean `queued` tidak bisa di-approve;
-  jalankan ulang `--queue` (lowongan `needs_review` otomatis dicoba lagi).
+  klik **Siapkan ulang** di menu Lamaran lalu **Siapkan LinkedIn** di Ringkasan, atau
+  jalankan `--approve <JOB_ID>` (di-reset ke `needs_review`) lalu `--queue 3 --retry-review`.
 
 ### Kalau bot berhenti di sebuah pertanyaan
 

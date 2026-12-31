@@ -19,7 +19,12 @@ from dash_runner import MIN_SCORE
 
 # hasil yang masih menunggu tindakan pengguna
 ACTION_RESULTS = ("queued", "needs_review", "submit_unconfirmed", "external_site")
-REQUEUE_RESULTS = ("needs_review", *core.RETRYABLE_RESULTS)
+# hasil yang boleh dicoba ulang atas perintah pengguna. LinkedIn "queued" ikut, karena
+# antreannya tidak bisa dikirim lagi begitu tab Review di Chrome tertutup
+REQUEUE_RESULTS = {
+    "jobstreet": ("needs_review", *core.RETRYABLE_RESULTS),
+    "linkedin": ("queued", "needs_review"),
+}
 PAGE_SIZE = 50
 
 # hasil terakhir per lowongan (draft surat bukan lamaran)
@@ -62,7 +67,7 @@ def _application(row) -> dict:
         "time": tracker.wkt(row["applied_at"]), "result": row["result"],
         "label": tracker.TAMPIL.get(row["result"], row["result"]),
         "url": _safe_job_url(row), "shot": evidence_path(row["evidence"]) is not None,
-        "can_requeue": row["portal"] == "jobstreet" and row["result"] in REQUEUE_RESULTS,
+        "can_requeue": row["result"] in REQUEUE_RESULTS.get(row["portal"], ()),
     }
 
 
@@ -316,10 +321,13 @@ def job_action(conn, portal: str, job_id: str, action: str) -> str:
         set_status("applied")
         msg = "Dicatat sebagai lamaran terkirim"
     elif action == "requeue":
-        if portal != "jobstreet" or core.processed_result(conn, portal, job_id) not in REQUEUE_RESULTS:
+        allowed = REQUEUE_RESULTS.get(portal, ())
+        if core.has_submitted_or_unconfirmed(conn, portal, job_id) \
+                or core.processed_result(conn, portal, job_id) not in allowed:
             raise ActionError("Lowongan ini tidak bisa diantrekan lagi")
-        core.clear_results(conn, portal, job_id, REQUEUE_RESULTS)
-        msg = "Masuk antrean lagi. Akan dicoba di proses lamar berikutnya"
+        core.clear_results(conn, portal, job_id, allowed)
+        msg = ("Masuk antrean lagi. Klik Siapkan LinkedIn di Ringkasan untuk mengisi ulang formulirnya"
+               if portal == "linkedin" else "Masuk antrean lagi. Akan dicoba di proses lamar berikutnya")
     else:
         raise ActionError("Aksi tidak dikenal")
     conn.commit()
