@@ -17,6 +17,7 @@ from pathlib import Path
 
 import yaml
 
+import ai
 import core
 
 KEEP_BACKUPS = 10
@@ -315,6 +316,35 @@ def save_config(form: dict) -> bool:
     if delay is not None and str(delay) != str(current.get("linkedin_request_delay")):
         ch["linkedin_request_delay"] = _number(delay, "Jeda LinkedIn", MIN_LINKEDIN_DELAY, 600)
     return _apply_keys("config.yaml", ch)
+
+
+# ------------------------------------------------------------------ AI (config.yaml + file key)
+def read_ai(conn) -> dict:
+    key = ai.saved_key()
+    return {**ai.options(_read("config.yaml")[1]), "key_saved": bool(key), "key_hint": key[-4:],
+            "usage": ai.usage_summary(conn),
+            "models": [{"id": k, "label": v[0], "cost": ai.estimate(k)} for k, v in ai.MODELS.items()]}
+
+
+def save_ai(form: dict) -> bool:
+    model = _choice(str(form.get("ai_model") or ai.DEFAULT_MODEL), "Model AI", tuple(ai.MODELS))
+    ch: dict = {"ai_model": model,
+                "ai_daily_limit": _number(form.get("ai_daily_limit"), "Batas lowongan per hari", 0, 100),
+                "ai_review": form.get("ai_review") is True, "ai_letters": form.get("ai_letters") is True}
+    key = str(form.get("api_key") or "").strip()
+    if (ch["ai_review"] or ch["ai_letters"]) and not (key or ai.saved_key()):
+        raise SettingsError("Isi API key dulu sebelum mengaktifkan fitur AI")
+    if key:
+        try:
+            ai.save_key(key, model)
+        except ai.AiError as exc:
+            raise SettingsError(str(exc)) from exc
+    return _apply_keys("config.yaml", ch) or bool(key)
+
+
+def forget_ai_key() -> None:
+    ai.clear_key()
+    _apply_keys("config.yaml", {"ai_review": False, "ai_letters": False})
 
 
 # ------------------------------------------------------------------ screening.yaml

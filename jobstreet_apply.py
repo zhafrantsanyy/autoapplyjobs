@@ -523,7 +523,7 @@ def answer_questions(page, screen: dict, job_id: str = "",
     def logq(question: str, kind: str, answer, status: str) -> None:
         _append_question_log({
             "ts": core.now_iso(), "job_id": job_id, "q": question, "kind": kind,
-            "answer": answer, "status": status,
+            "answer": answer, "status": status, "options": (q.get("options") or [])[:30],
         })
 
     for q in qs:

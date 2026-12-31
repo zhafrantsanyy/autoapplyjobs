@@ -47,6 +47,7 @@ TEMPLATE_DIR = APP_DIR / "templates"
 USER_FILES = ("profile.yaml", "screening.yaml", "config.yaml")
 
 DEFAULT_DAILY_LIMIT = 10
+MIN_SCORE = 45              # skor minimal untuk dilamar (dashboard & jalan.bat)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -69,6 +70,9 @@ CREATE TABLE IF NOT EXISTS jobs (
     description  TEXT,
     easy_apply   INTEGER,
     detail_tries INTEGER DEFAULT 0,
+    ai_score     REAL,
+    ai_reason    TEXT,
+    ai_key       TEXT,
     PRIMARY KEY (portal, job_id)
 );
 CREATE INDEX IF NOT EXISTS idx_status ON jobs(status);
@@ -102,6 +106,9 @@ _JOB_COLUMNS = {
     "description": "TEXT",
     "easy_apply": "INTEGER",
     "detail_tries": "INTEGER DEFAULT 0",
+    "ai_score": "REAL",
+    "ai_reason": "TEXT",
+    "ai_key": "TEXT",
 }
 
 # hasil di tabel applications yang berarti lowongan sudah diproses

@@ -141,6 +141,7 @@ autoapply/
 ├─ jobstreet_cdp.py     ← cari lowongan JobStreet
 ├─ jobstreet_detail.py  ← ambil deskripsi lowongan JobStreet
 ├─ score.py             ← nilai lowongan & pilih CV terbaik
+├─ ai.py, ai_review.py  ← (opsional) bantuan AI
 ├─ matching.py          ← cocokkan jawaban ke opsi/kolom formulir
 ├─ coverletter.py       ← buat surat lamaran per lowongan
 ├─ batch_apply.py       ← lamar otomatis di JobStreet
@@ -353,6 +354,7 @@ Double-click **`jalan.bat`**. Urutannya:
 4. `score.py --rescore` — nilai awal & pilih CV terbaik
 5. `jobstreet_detail.py` — ambil deskripsi lowongan JobStreet
 6. `score.py --rescore` — nilai ulang dengan deskripsi lengkap
+   Kalau bantuan AI aktif: `ai_review.py` menilai kecocokan (bagian 16)
 7. `coverletter.py` — buat surat lamaran
 8. `batch_apply.py` — **lamar otomatis di JobStreet** (jeda 90–240 detik)
 9. `apply_linkedin.py --probe` — cek lowongan LinkedIn yang punya tombol Easy Apply
@@ -645,7 +647,37 @@ Catatan:
 
 ---
 
-## 16. Test & development
+## 16. Bantuan AI (opsional)
+
+Mati secara bawaan. Aktifkan di dashboard: **Pengaturan > AI**, isi API key Anthropic milikmu
+(buat di <https://platform.claude.com>, sebaiknya dengan batas belanja), lalu pilih fiturnya.
+
+| Fitur | Yang dilakukan |
+|---|---|
+| Nilai kecocokan lowongan | AI membaca iklan dan CV, memberi skor 0 sampai 100 dengan alasan. Skor ini menggantikan skor kata kunci; saringan lokasi, gaji, dan judul tetap berlaku |
+| Tulis surat lamaran | Surat khusus per lowongan. Di JobStreet surat ini ikut terkirim otomatis |
+| Sarankan jawaban | Tombol di menu Pertanyaan. Hanya mengisi kolomnya; kamu yang memeriksa dan menyimpan |
+
+**Supaya tidak mengarang:** AI wajib menyertakan kutipan dari CV untuk klaim di surat. Kode mengecek
+kutipan itu benar ada di CV dan setiap angka di surat berasal dari CV atau profil. Yang tidak lolos
+diganti surat template. Pengecekan ini tidak bisa menangkap semua kalimat yang dilebih-lebihkan, jadi
+baca beberapa surat pertama di menu Lowongan sebelum menjalankan lamaran otomatis.
+
+**Data yang dikirim ke Anthropic:** isi CV, profil, dan iklan lowongan. Nama, email, nomor telepon,
+dan tautan dibuang dulu; data lain di CV (mis. alamat atau tanggal lahir) ikut terkirim. Untuk saran
+jawaban, isi `screening.yaml` ikut dikirim, termasuk gaji. Pertanyaan di `blocked_topics` tidak
+pernah dikirim. Claude Opus 5.6 menyimpan data permintaan selama 30 hari.
+
+**Biaya** ditagih Anthropic ke akunmu. Pengaturan > AI menampilkan perkiraan per model dan pemakaian
+nyata. `ai_daily_limit` (bawaan 10) membatasi lowongan yang dinilai dan surat yang ditulis per 24 jam.
+Lowongan yang sama tidak dibayar dua kali selama CV, profil, dan iklannya tidak berubah.
+
+API key disimpan di `secrets/anthropic.key`, terpisah dari `config.yaml` dan tidak ikut Git. Kalau AI
+gagal (key ditolak, saldo habis, offline), bot tetap jalan dengan skor dan surat biasa.
+
+---
+
+## 17. Test & development
 
 ```powershell
 .venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-dev.txt
@@ -658,7 +690,7 @@ setiap push/PR.
 
 ---
 
-## 17. Perintah lengkap (referensi)
+## 18. Perintah lengkap (referensi)
 
 Semua dijalankan dari folder `autoapply`, pakai `.venv\Scripts\python.exe`.
 
@@ -701,6 +733,7 @@ Semua dijalankan dari folder `autoapply`, pakai `.venv\Scripts\python.exe`.
 
 # Nilai ulang & surat
 .venv\Scripts\python.exe score.py --rescore --top 10
+.venv\Scripts\python.exe ai_review.py --limit 3              # butuh bantuan AI aktif
 .venv\Scripts\python.exe coverletter.py --top 80
 .venv\Scripts\python.exe coverletter.py --job jobstreet:96204509
 

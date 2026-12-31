@@ -8,12 +8,14 @@ import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import ai
 import core
 import cv_index
 import dash_settings as settings
 import followup
 import jobstreet_apply as jsa
 import manual_list
+import score
 import tracker
 from dash_runner import MIN_SCORE
 
@@ -339,6 +341,27 @@ def is_queued(conn, job_id: str) -> bool:
 
 
 # ------------------------------------------------------------------ pertanyaan
+# nilai aturan yang dihitung bot, bukan jawaban harfiah
+_COMPUTED = ("salary", "current_salary", "experience", "qualification", "bachelor", "skill")
+
+
+def suggest_answer(conn, question: str) -> dict:
+    """Saran AI untuk satu pertanyaan yang sedang menunggu; tidak menyimpan apa pun."""
+    row = next((r for r in open_questions() if r["q"] == question), None)
+    if row is None:
+        raise ActionError("Pertanyaan ini sudah tidak menunggu jawaban. Muat ulang halaman.")
+    if row["blocked"]:
+        raise ActionError("Pertanyaan data pribadi atau topik legal tidak dikirim ke AI.")
+    screen = core.load_screen()
+    answers = {k: screen.get(k) for k in ("expected_salary_text", "years_experience_text", "qualification_text")}
+    answers.update({str(r.get("match")): r.get("value") for r in screen.get("rules") or []
+                    if isinstance(r, dict) and not str(r.get("value") or "").startswith(_COMPUTED)})
+    answers = {k: v for k, v in answers.items() if v and not core.is_placeholder(v)}
+    cvs = "\n\n".join(score.cv_texts(conn).values())
+    return ai.suggest(conn, ai.options(core.load_config())["model"], core.load_profile(), cvs, answers,
+                      question, row["options"])
+
+
 def open_questions() -> list[dict]:
     """Pertanyaan screening yang catatan terakhirnya belum terjawab & belum punya aturan."""
     path = core.OUT / "questions.jsonl"
@@ -370,7 +393,9 @@ def open_questions() -> list[dict]:
         # sudah ada aturan baru sejak pertanyaan ini macet → tidak perlu tindakan lagi
         if now and now != tried:
             continue
+        opts = rec.get("options")
         out.append({"q": q, "n": rec["n"], "blocked": blocked, "tried": tried,
+                    "options": [str(o) for o in opts if o] if isinstance(opts, list) else [],
                     "time": tracker.wkt(rec.get("ts")), "pattern": settings.suggest_pattern(q)})
     out.sort(key=lambda r: (r["blocked"], -r["n"]))
     return out

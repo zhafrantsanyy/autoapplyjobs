@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -97,6 +98,15 @@ try:
     call("/api/cv?name=cv-sari.pdf", pdf("Perawat ruang rawat inap. Pemasangan infus untuk 20 pasien per shift."))
     finish("baca CV")
     assert call("/api/overview")["cv_indexed"] == 1
+
+    # key palsu: membuktikan library AI ikut terbungkus (ditolak server, bukan gagal impor)
+    try:
+        call("/api/settings/ai", {"api_key": "sk-ant-uji-" + "x" * 30, "ai_daily_limit": "10"})
+        raise SystemExit("GAGAL: API key palsu diterima")
+    except urllib.error.HTTPError as exc:
+        msg = json.loads(exc.read())["error"]
+        print("AI:", msg)
+        assert "ditolak" in msg or "terhubung" in msg, msg
 
     print(call("/api/chrome", {})["message"])
     wait(lambda: call("/api/overview")["chrome"], "Chrome bot tidak terbuka")

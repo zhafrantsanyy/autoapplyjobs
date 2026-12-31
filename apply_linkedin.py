@@ -272,6 +272,22 @@ SYSTEM_DEFAULTS = {
 }
 
 
+class Unanswered(str):
+    """Catatan pertanyaan yang belum terjawab, plus data untuk menu Pertanyaan di dashboard."""
+
+    def __new__(cls, text: str, question: str, options=(), answer: str = "", status: str = "unresolved"):
+        self = super().__new__(cls, text)
+        self.record = {"q": question, "options": [str(o) for o in options][:30],
+                       "answer": answer, "status": status}
+        return self
+
+
+def _log_unanswered(job_id: str, notes: list[str]) -> None:
+    for n in notes:
+        if isinstance(n, Unanswered):
+            jsa._append_question_log({"ts": core.now_iso(), "job_id": job_id, "kind": "linkedin", **n.record})
+
+
 def _optional(field: dict, skipped: list[str] | None, note: str) -> bool:
     """Kolom opsional tanpa jawaban dibiarkan kosong dan dicatat di `skipped`.
 
@@ -334,13 +350,13 @@ def answer_selects(page, info: dict, screen: dict,
                 break
         else:
             if jsa.is_blocked(label, screen):
-                note = f"[blocked] select: {label[:80]}"
+                note = Unanswered(f"[blocked] select: {label[:80]}", label, status="blocked")
                 if not _optional(sel, skipped, note):
                     unresolved.append(note)
                 continue
             want = jsa.match_rule(label, screen)
             if not want:
-                note = f"[select] {label[:80]}"
+                note = Unanswered(f"[select] {label[:80]}", label, sel.get("options") or [])
                 if not _optional(sel, skipped, note):
                     unresolved.append(note)
                 continue
@@ -352,7 +368,8 @@ def answer_selects(page, info: dict, screen: dict,
                 except Exception:  # noqa: BLE001
                     unresolved.append(f"[select] gagal isi: {label[:60]}")
             else:
-                note = f"[select] opsi '{want}' tidak ada: {label[:60]}"
+                note = Unanswered(f"[select] opsi '{want}' tidak ada: {label[:60]}", label,
+                                  sel.get("options") or [], want)
                 if not _optional(sel, skipped, note):
                     unresolved.append(note)
     return answered, unresolved
@@ -389,8 +406,9 @@ def fill_texts(page, info: dict, screen: dict, letter: str, company: str = "",
         low = aria.lower()
 
         if jsa.is_blocked(aria, screen):
-            if not _optional(f, skipped, f"[blocked] {aria[:80]}"):
-                unresolved.append(f"[blocked] {aria[:80]}")
+            note = Unanswered(f"[blocked] {aria[:80]}", aria, status="blocked")
+            if not _optional(f, skipped, note):
+                unresolved.append(note)
             continue
 
         if f.get("tag") == "TEXTAREA":
@@ -412,8 +430,9 @@ def fill_texts(page, info: dict, screen: dict, letter: str, company: str = "",
             else:
                 body = ""
             if not body:
-                if not _optional(f, skipped, f"[esai] {aria[:80]}"):
-                    unresolved.append(f"[esai] {aria[:80]}")
+                note = Unanswered(f"[esai] {aria[:80]}", aria)
+                if not _optional(f, skipped, note):
+                    unresolved.append(note)
                 continue
             try:
                 page.locator(_id_sel("textarea", f["id"])).fill(body)
@@ -424,13 +443,14 @@ def fill_texts(page, info: dict, screen: dict, letter: str, company: str = "",
 
         want = jsa.match_rule(aria, screen)
         if not want:
-            if not _optional(f, skipped, f"[text] {aria[:80]}"):
-                unresolved.append(f"[text] {aria[:80]}")
+            note = Unanswered(f"[text] {aria[:80]}", aria)
+            if not _optional(f, skipped, note):
+                unresolved.append(note)
             continue
         # kolom gaji & jumlah tahun hanya menerima angka ("10000000", "2")
         value = matching.text_answer(aria, want, numeric=bool(f.get("numeric")))
         if value is None:
-            note = f"[text] jawaban '{want}' tidak cocok untuk: {aria[:70]}"
+            note = Unanswered(f"[text] jawaban '{want}' tidak cocok untuk: {aria[:70]}", aria, answer=want)
             if not _optional(f, skipped, note):
                 unresolved.append(note)
             continue
@@ -449,24 +469,27 @@ def answer_groups(page, info: dict, screen: dict,
     for g in info.get("groups") or []:
         q = g.get("question") or ""
         opts = g.get("options") or []
+        labels = [o.get("text") or "" for o in opts]
         if not q or q == "?":
             continue
         # grup pemilihan CV, bukan pertanyaan screening
         if q.lower().endswith((".pdf", ".docx", ".doc")) or q.lower() in ("resume", "cv", "résumé"):
             continue
         if jsa.is_blocked(q, screen):
-            if not _optional(g, skipped, f"[blocked] radio: {q[:80]}"):
-                unresolved.append(f"[blocked] radio: {q[:80]}")
+            note = Unanswered(f"[blocked] radio: {q[:80]}", q, status="blocked")
+            if not _optional(g, skipped, note):
+                unresolved.append(note)
             continue
         want = jsa.match_rule(q, screen)
         if not want:
-            if not _optional(g, skipped, f"[radio] {q[:80]}"):
-                unresolved.append(f"[radio] {q[:80]}")
+            note = Unanswered(f"[radio] {q[:80]}", q, labels)
+            if not _optional(g, skipped, note):
+                unresolved.append(note)
             continue
-        choice = matching.choose_option([o.get("text") or "" for o in opts], want)
+        choice = matching.choose_option(labels, want)
         hit = next((o for o in opts if (o.get("text") or "") == choice), None) if choice else None
         if not hit:
-            note = f"[radio] opsi '{want}' tidak ada: {q[:60]}"
+            note = Unanswered(f"[radio] opsi '{want}' tidak ada: {q[:60]}", q, labels, want)
             if not _optional(g, skipped, note):
                 unresolved.append(note)
             continue
@@ -672,6 +695,7 @@ def cmd_queue(browser, conn: sqlite3.Connection, limit: int, min_score: float,
             print(f"- {title}: {res['result']} {res.get('steps')}")
             for u in (res.get("unresolved") or [])[:5]:
                 print("    ?", u[:100])
+            _log_unanswered(row["job_id"], res.get("unresolved") or [])
             for u in res.get("left_blank") or []:
                 print("    dikosongkan (opsional):", u[:100])
 

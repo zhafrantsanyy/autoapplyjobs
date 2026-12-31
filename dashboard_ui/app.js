@@ -400,17 +400,28 @@ const followList = (rows) => [h("p", { class: "small muted" }, "Salin pesannya l
 
 // ------------------------------------------------------------ pertanyaan
 async function pertanyaan() {
-  const { rows } = await api("/api/questions");
+  const { rows, ai } = await api("/api/questions");
   const open = rows.filter((r) => !r.blocked), manual = rows.filter((r) => r.blocked);
   const item = (r) => {
     const input = h("input", { placeholder: "Jawabanmu, misalnya Yes, No, atau 2 years", "aria-label": "Jawaban untuk: " + r.q });
     const pat = h("input", { value: r.pattern, "aria-label": "Pola pencocokan" });
+    const hint = h("p", { class: "small muted", "aria-live": "polite", hidden: true });
+    const suggest = act(async () => {
+      hint.hidden = false;
+      hint.textContent = "Mencari jawabannya di CV dan profilmu";
+      try {
+        const s = await api("/api/ai/suggest", { question: r.q });
+        if (s.answer) input.value = s.answer;
+        hint.textContent = s.answer ? `Saran AI, dari: "${s.basis}". Periksa dulu sebelum disimpan.` : "AI tidak menemukan jawabannya di CV atau profilmu. Jawab sendiri.";
+      } catch (x) { hint.hidden = true; throw x; }
+    });
     const row = h("form", { class: "card", onsubmit: async (e) => {
       e.preventDefault();
       try { toast((await api("/api/rule", { question: r.q, value: input.value, pattern: pat.value })).message); row.remove(); loadOverview(); } catch (x) { toast(x.message, true); }
     } }, h("div", {}, h("b", {}, r.q), h("div", { class: "small muted" }, `Muncul ${r.n} kali, terakhir ${r.time}`)),
     r.tried ? h("p", { class: "small" }, `Jawaban "${r.tried}" tidak ada di pilihan formulir. Tulis jawaban yang sesuai dengan pilihannya.`) : null,
-    h("div", { class: "qa" }, input, h("button", { class: "primary" }, "Simpan jawaban")),
+    r.options.length ? h("p", { class: "small muted" }, "Pilihan di formulir: " + r.options.join(" / ")) : null,
+    h("div", { class: "qa" }, input, h("div", { class: "row" }, ai ? h("button", { type: "button", onclick: suggest }, "Sarankan") : null, h("button", { class: "primary" }, "Simpan jawaban"))), hint,
     h("details", {}, h("summary", {}, "Pola pencocokan (lanjutan)"), h("p", { class: "small muted" }, "Regex. Persingkat supaya jawaban ini juga dipakai untuk pertanyaan yang mirip."), pat));
     return row;
   };
@@ -422,7 +433,7 @@ async function pertanyaan() {
 }
 
 // ------------------------------------------------------------ pengaturan
-const SET_TABS = [["profil", "Profil"], ["jawaban", "Jawaban lamaran"], ["cv", "CV"], ["pencarian", "Pencarian dan batas"], ["aturan", "Semua aturan jawaban"]];
+const SET_TABS = [["profil", "Profil"], ["jawaban", "Jawaban lamaran"], ["cv", "CV"], ["pencarian", "Pencarian dan batas"], ["ai", "AI"], ["aturan", "Semua aturan jawaban"]];
 let uid = 0;
 function field(label, control, hint, wide) {
   const id = "f" + ++uid;
@@ -448,7 +459,7 @@ function tagField(label, name, values, hint) {
   el.read = () => { add(); draw(); return [...list]; };
   return el;
 }
-function settingsForm(url, fields, extra) {
+function settingsForm(url, fields, extra, after) {
   const note = h("span", { class: "small muted" });
   const form = h("form", { novalidate: true, onsubmit: async (e) => {
     e.preventDefault();
@@ -462,6 +473,7 @@ function settingsForm(url, fields, extra) {
       toast(r.message);
       await loadOverview();
       $("problems").replaceChildren(problemBox(r.problems) || "");
+      if (after) return void await after();
       note.textContent = r.problems.length ? `Masih ada ${r.problems.length} hal yang belum lengkap` : "Semua pengaturan lengkap";
     } catch (x) { toast(x.message, true); } finally { if (btn) btn.disabled = false; }
   } }, h("div", { class: "grid2" }, fields.filter(Boolean)), h("div", { class: "saverow" }, h("button", { class: "primary" }, "Simpan"), note));
@@ -520,6 +532,21 @@ const SETTINGS = {
     (form) => ({ portals: [...form.querySelectorAll("[data-portal]:checked")].map((x) => x.value),
       linkedin_easy_apply_only: form.querySelector("[data-easy]").checked }));
   },
+  ai({ ai: a }) {
+    const usd = (n) => (n ? `$${n.toFixed(n < 0.1 ? 3 : 2)}` : "$0");
+    const key = h("input", { name: "api_key", type: "password", autocomplete: "off", placeholder: a.key_saved ? `Tersimpan, berakhiran ${a.key_hint}` : "sk-ant-..." });
+    const check = (k, on, label, hint) => h("div", { class: "field wide" }, h("label", { class: "check" }, h("input", { type: "checkbox", "data-ai": k, checked: on }), label), h("span", { class: "small muted" }, hint));
+    return [h("div", { class: "notice" }, "Opsional. Memakai API key Anthropic milikmu, dan biayanya ditagih Anthropic ke akunmu. Yang dikirim ke Anthropic: isi CV (nama, email, dan nomor telepon dibuang dulu), profil, dan iklan lowongan. Untuk saran jawaban, jawaban lamaranmu ikut dikirim, termasuk gaji."),
+      settingsForm("/api/settings/ai", [
+        field("API key Anthropic", key, "Buat di platform.claude.com, menu API keys. Disimpan di laptop ini saja. Pasang batas belanja di sana supaya aman.", true),
+        check("ai_review", a.review, "Nilai kecocokan lowongan", "AI membaca iklan dan CV, lalu nilainya menggantikan skor kata kunci. Saringan lokasi, gaji, dan judul tetap berlaku."),
+        check("ai_letters", a.letters, "Tulis surat lamaran", "Surat ini ikut terkirim otomatis di JobStreet. Setiap angka dan kutipan dicocokkan dengan CV; yang tidak cocok memakai surat template. Hasilnya bisa dibaca di menu Lowongan."),
+        field("Model", select("ai_model", a.model, a.models.map((m) => [m.id, `${m.label} (perkiraan ${usd(m.cost)} per lowongan)`])), "Harga sebenarnya tergantung panjang CV dan iklan. Lihat pemakaian di bawah.", true),
+        field("Batas lowongan per hari", num("ai_daily_limit", a.daily_limit), "Lowongan yang dinilai dan surat yang ditulis dalam 24 jam."),
+      ], (form) => Object.fromEntries([...form.querySelectorAll("[data-ai]")].map((x) => [x.dataset.ai, x.checked])), render),
+      h("p", { class: "small muted" }, `Pemakaian 24 jam terakhir: ${a.usage.day.calls} permintaan, sekitar ${usd(a.usage.day.cost)}. 30 hari: ${a.usage.month.calls} permintaan, sekitar ${usd(a.usage.month.cost)}.`),
+      a.key_saved ? h("div", {}, h("button", { onclick: act(async () => { toast((await api("/api/ai/forget", {})).message); await render(); }) }, "Hapus API key")) : null];
+  },
   cv({ cvs }) {
     const file = h("input", { type: "file", accept: ".pdf,.docx,.txt,.md", multiple: true, "aria-label": "Pilih file CV" });
     const upload = act(async () => {
@@ -564,7 +591,7 @@ const SETTINGS = {
 async function pengaturan(sub) {
   const tab = SET_TABS.some((t) => t[0] === sub) ? sub : "profil";
   const st = await api("/api/settings");
-  const need = { profil: "profile", jawaban: "screening", aturan: "screening", pencarian: "config" }[tab];
+  const need = { profil: "profile", jawaban: "screening", aturan: "screening", pencarian: "config", ai: "config" }[tab];
   const body = need && !st[need] ? h("div", { class: "notice bad" }, st.errors.join(" ")) : SETTINGS[tab](st);
   return [head("Pengaturan", "Tersimpan di file YAML di laptopmu. File lama dicadangkan otomatis."),
     h("div", { id: "problems" }, problemBox(st.problems)), tabs("pengaturan", SET_TABS, tab), h("section", { class: "card" }, body)];

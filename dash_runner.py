@@ -9,9 +9,10 @@ import threading
 from collections import deque
 from dataclasses import dataclass, replace
 
+import ai
 import core
 
-MIN_SCORE = 45
+MIN_SCORE = core.MIN_SCORE
 LOG_LINES = 5000
 
 
@@ -41,6 +42,8 @@ PIPELINE = (
     Step("jobstreet_detail", "Ambil deskripsi JobStreet", ("jobstreet_detail.py", "--limit", "60"), chrome=True,
          portal="jobstreet"),
     Step("rescore", "Nilai ulang dengan deskripsi lengkap", ("score.py", "--rescore", "--top", "10")),
+    # hanya dijalankan kalau diaktifkan; gagal = lanjut dengan skor biasa
+    Step("ai_review", "Nilai kecocokan dengan AI", ("ai_review.py",), portal="ai"),
     Step("coverletter", "Buat surat lamaran", ("coverletter.py", "--top", "80")),
     Step("batch_apply", "Lamar otomatis di JobStreet",
          ("batch_apply.py", "--min-score", str(MIN_SCORE), "--min-gap", "90", "--max-gap", "240"),
@@ -75,6 +78,8 @@ def _with_portals(steps: tuple[Step, ...], cfg: dict) -> list[Step]:
     portals = [p for p in cfg.get("portals") or ["linkedin"] if p != "jobstreet"]
     out = []
     for s in steps:
+        if s.id == "ai_review" and not ai.options(cfg)["review"]:
+            continue
         if s.id != "discover":
             out.append(s)
         elif portals:

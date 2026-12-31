@@ -56,6 +56,11 @@ set STEP=6-score-rescore
 if errorlevel 1 goto :gagal
 
 echo.
+echo === 6b. Nilai kecocokan dengan AI, kalau diaktifkan ===
+set STEP=6b-ai_review
+"%PY%" ai_review.py || echo Penilaian AI gagal, lanjut dengan skor biasa.
+
+echo.
 echo === 7. Buat surat lamaran ===
 set STEP=7-coverletter
 "%PY%" coverletter.py --top 80
