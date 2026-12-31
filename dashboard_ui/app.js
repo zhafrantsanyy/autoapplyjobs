@@ -342,8 +342,8 @@ async function openJob(p, id, refresh) {
 // ------------------------------------------------------------ lamaran
 const APP_TABS = [["tindakan", "Perlu tindakan", "actions"], ["terkirim", "Terkirim", "submitted"], ["followup", "Waktunya follow up", "followup"], ["gagal", "Gagal", "failed"], ["semua", "Semua", ""]];
 const HINT = {
-  queued: "Formulir sudah terisi dan tab Chrome-nya masih terbuka. Cek screenshot, lalu kirim.",
-  needs_review: "Ada pertanyaan yang belum punya jawaban. Jawab di menu Pertanyaan supaya dicoba lagi otomatis, atau isi sendiri di situsnya.",
+  queued: "Formulir sudah terisi. Cek screenshot, lalu kirim. Tab Chrome-nya sudah tertutup? Klik Siapkan ulang.",
+  needs_review: "Ada pertanyaan tanpa jawaban, atau tab LinkedIn-nya tertutup. Jawab di menu Pertanyaan, coba ulang, atau isi sendiri.",
   submit_unconfirmed: "Bot sudah menekan kirim tetapi tidak bisa memastikan hasilnya. Cek di situsnya.",
   external_site: "Lamaran dilakukan di situs perusahaan, jadi harus kamu isi sendiri.",
 };
@@ -361,6 +361,7 @@ async function lamaran(sub) {
 }
 const reload = async () => { await loadOverview(); await render(); };
 const jobAct = (a, action) => act(async () => { toast((await api("/api/job", { portal: a.portal, job_id: a.job_id, action })).message); await reload(); });
+const requeueBtn = (a) => (a.can_requeue ? h("button", { class: "sm", onclick: jobAct(a, "requeue") }, a.portal === "linkedin" ? "Siapkan ulang" : "Antrekan lagi") : null);
 const titleCell = (a) => h("div", {}, h("button", { class: "link", onclick: act(() => openJob(a.portal, a.job_id, render)) }, a.title),
   h("div", { class: "small muted" }, [a.company, a.location, portal(a.portal), a.score === null ? "" : `skor ${score(a.score)}`].filter(Boolean).join(" · ")));
 function actionList(rows) {
@@ -373,14 +374,14 @@ function actionList(rows) {
       k === "queued" ? h("button", { class: "sm primary", "data-run": true, onclick: act(async () => {
         if (await confirmBox("Kirim lamaran ini?", [`${a.title}, ${a.company}`, "Lamaran dikirim ke perusahaan atas namamu dan tidak bisa ditarik dari sini."], "Kirim lamaran")) await start("approve", { job_id: a.job_id });
       }) }, "Kirim lamaran") : h("a", { class: "btn sm", href: a.url, target: "_blank", rel: "noopener noreferrer" }, "Buka lowongan"),
-      a.can_requeue ? h("button", { class: "sm", onclick: jobAct(a, "requeue") }, "Antrekan lagi") : null,
+      requeueBtn(a),
       k === "queued" ? null : h("button", { class: "sm", onclick: jobAct(a, "applied") }, "Sudah saya lamar"),
       h("button", { class: "sm", onclick: jobAct(a, "archive") }, "Lewati")))))))))) ;
 }
 const appTable = (rows) => h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Lowongan"), h("th", {}, "Status"), h("th", {}, "Waktu (WIB)"), h("th", {}, "CV"), h("th", {}))),
   h("tbody", {}, rows.map((a) => h("tr", {}, h("td", { class: "title" }, titleCell(a)), h("td", {}, h("span", { class: "chip " + (TONE[a.result] ?? "critical") }, a.label)),
     h("td", { class: "nowrap" }, a.time), h("td", { class: "small" }, a.cv), h("td", { class: "act" }, h("div", { class: "row" }, a.shot ? h("button", { class: "sm", onclick: () => showShot(a.id) }, "Screenshot") : null,
-      a.can_requeue ? h("button", { class: "sm", onclick: jobAct(a, "requeue") }, "Antrekan lagi") : null)))))));
+      requeueBtn(a))))))));
 const followList = (rows) => [h("p", { class: "small muted" }, "Salin pesannya lalu kirim sendiri lewat email atau LinkedIn. Cukup sekali, maksimal dua kali dengan jeda seminggu."),
   h("div", {}, rows.map((r) => h("details", {}, h("summary", {}, `${r.title}, ${r.company} (${r.days} hari lalu)`),
     h("div", { class: "dlg" }, h("div", { class: "prose" }, r.text), h("div", {}, h("button", { class: "sm", onclick: act(async () => { await navigator.clipboard.writeText(r.text); toast("Pesan disalin"); }) }, "Salin pesan"))))))];

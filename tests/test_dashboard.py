@@ -312,6 +312,25 @@ def test_requeue_refuses_possibly_sent_application(conn):
         data.job_action(conn, "jobstreet", "1", "requeue")
 
 
+@pytest.mark.parametrize("result", ["queued", "needs_review"])
+def test_requeue_linkedin_after_review_tab_is_gone(conn, result):
+    add_job(conn, "1", portal="linkedin", easy_apply=1)
+    add_app(conn, "1", result, portal="linkedin")
+    assert li.queue_candidates(conn, 3, 45) == []
+    assert [a["can_requeue"] for a in data.actions(conn)] == [True]
+    data.job_action(conn, "linkedin", "1", "requeue")
+    assert [r["job_id"] for r in li.queue_candidates(conn, 3, 45)] == ["1"]
+    assert data.actions(conn) == []
+
+
+def test_requeue_linkedin_refuses_possibly_sent_application(conn):
+    add_job(conn, "1", portal="linkedin", easy_apply=1)
+    add_app(conn, "1", "submit_unconfirmed", portal="linkedin")
+    assert [a["can_requeue"] for a in data.actions(conn)] == [False]
+    with pytest.raises(data.ActionError):
+        data.job_action(conn, "linkedin", "1", "requeue")
+
+
 def test_mark_applied_and_restore(conn):
     add_job(conn, "1")
     add_app(conn, "1", "needs_review")
