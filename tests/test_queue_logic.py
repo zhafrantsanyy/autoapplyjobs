@@ -199,7 +199,8 @@ def test_location_filter_options():
 def test_adjacent_title_without_skill_stays_below_apply_threshold():
     today = core.now_iso()[:10]
     assert _score(title="Product Packing Staff", description="packing barang", posted=today)[0] < 45
-    assert "role:adjacent" in _score(title="Marketing Officer", description="seo", posted=today)[1]
+    assert "role:adjacent" in _score({"target_roles": ["digital marketing"]}, title="Marketing Officer",
+                                    description="seo", posted=today)[1]
 
 
 @pytest.mark.parametrize("description,skip", [

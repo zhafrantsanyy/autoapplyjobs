@@ -15,6 +15,7 @@ import yaml
 
 import apply_linkedin as li
 import core
+import cv_index
 import dash_data as data
 import dash_runner
 import dash_settings as settings
@@ -29,12 +30,13 @@ PNG = b"\x89PNG\r\n\x1a\n"
 def home(tmp_path, monkeypatch):
     """Folder AutoApply sementara: tes tidak menyentuh YAML/DB/CV asli."""
     for name in ("profile.yaml", "screening.yaml", "config.yaml"):
-        shutil.copy(REPO / name, tmp_path / name)
+        shutil.copy(core.TEMPLATE_DIR / name, tmp_path / name)
     monkeypatch.setattr(core, "HERE", tmp_path)
     monkeypatch.setattr(core, "DB", tmp_path / "data" / "jobs.db")
     monkeypatch.setattr(core, "OUT", tmp_path / "out")
     monkeypatch.setattr(core, "COVERLETTER_DIR", tmp_path / "out" / "coverletters")
     monkeypatch.setattr(core, "CV_DIR", tmp_path / "cv")
+    monkeypatch.setattr(cv_index, "CV_DIR", tmp_path / "cv")
     monkeypatch.delenv("AUTOAPPLY_ALLOW_PLACEHOLDERS", raising=False)
     (tmp_path / "out").mkdir()
     return tmp_path
@@ -60,8 +62,11 @@ def add_app(conn, job_id, result, portal="jobstreet", evidence=""):
 
 
 def fill_setup():
-    settings.save_profile({"nama": "Budi Santoso", "email": "budi@mail.id", "telepon": "+62 812 0000 0000"})
-    settings.save_screening({k: "Isi asli" for k in settings.RULE_FIELDS})
+    settings.save_profile({"nama": "Budi Santoso", "email": "budi@mail.id", "telepon": "+62 812 0000 0000",
+                           "target_roles": ["perawat"], "skills": ["pemasangan infus"],
+                           "tahun_pengalaman": "3", "level": "mid"})
+    settings.save_screening({**{k: "Isi asli" for k in settings.RULE_FIELDS},
+                             "expected_salary": "6000000", "qualification_text": "Diploma (D3)"})
 
 
 def questions(home, *recs):
@@ -98,13 +103,48 @@ def test_config_keeps_commented_portals(home):
     assert "# - kalibrr" in text
 
 
-def test_salary_updates_expected_and_current_separately(home):
+def test_salary_fields(home):
     settings.save_screening({"expected_salary": "12000000", "current_salary": "9000000"})
     form = settings.read_screening()["form"]
     assert (form["expected_salary"], form["current_salary"]) == ("12000000", "9000000")
-    rules = {r["match"]: r["value"] for r in core.load_screen()["rules"]}
-    assert rules["desired salary|gaji yang diinginkan"] == "12000000"
-    assert next(v for k, v in rules.items() if k.startswith("last salary")) == "IDR 9000000 per month"
+    settings.save_screening({"expected_salary": "", "current_salary": ""})
+    s = core.load_screen()
+    assert s["expected_salary_text"] == "Rp 12.000.000"      # wajib: kosong tidak menghapus
+    assert s["current_salary_text"] == ""                    # opsional: boleh dikosongkan
+
+
+def test_salary_updates_numbers_in_old_rules():
+    old = 'expected_salary_text: "Rp 10 million"\nrules:\n' \
+          '  - match: "desired salary"\n    value: "10000000"\n' \
+          '  - match: "last salary received"\n    value: "IDR 10000000 per month"\n'
+    data_ = yaml.safe_load(settings.fill_screening(old, {"expected_salary": "7000000", "current_salary": "5000000"})[0])
+    assert [r["value"] for r in data_["rules"]] == ["7000000", "IDR 5000000 per month"]
+
+
+def test_years_follow_profile_unless_edited(home):
+    settings.save_profile({"tahun_pengalaman": "1"})
+    assert core.load_screen()["years_experience_text"] == "1 year"
+    settings._apply_keys("screening.yaml", {"years_experience_text": "18 months"})
+    settings.save_profile({"tahun_pengalaman": "1", "level": "mid"})
+    assert core.load_screen()["years_experience_text"] == "18 months"
+
+
+def test_user_files_created_once_and_never_overwritten(home):
+    (home / "profile.yaml").unlink()
+    core.load_profile()
+    settings.save_profile({"nama": "Sari"})
+    core.ensure_user_files()
+    assert core.load_profile()["nama"] == "Sari"
+
+
+def test_problems_use_form_names(home):
+    p = data.problems()
+    assert "Profil: posisi yang dicari" in p and "Jawaban lamaran: kota domisili" in p
+    assert not any("GANTI" in x or "yaml" in x for x in p)
+
+
+def test_every_form_field_exists_in_template(home):
+    assert None not in settings.read_screening()["form"].values()
 
 
 def test_profile_writes_salary_key_that_scoring_uses(home):

@@ -16,10 +16,17 @@ ANSWER_ALIASES = {
     "yes": ["ya", "yes", "bersedia", "saya bersedia", "true"],
     "no": ["tidak", "no", "tidak bersedia", "false"],
     "1 month": ["1 month", "1 bulan", "satu bulan", "one month", "30 hari"],
+    "high school (sma/smk)": ["high school", "senior high school", "sma/smk", "sma", "smk"],
+    "diploma (d3)": ["diploma 3", "diploma iii", "d3", "d-3"],
+    "master degree (s2)": ["master's degree", "master degree", "master", "magister", "s2"],
+    "doctoral degree (s3)": ["doctoral degree", "doctorate", "phd", "s3"],
     "bachelor degree (s1)": ["bachelor degree", "bachelor's degree", "bachelor", "s1", "sarjana",
                              "s1 / bachelor degree", "diploma 4 / s1"],
     "advanced": ["advanced", "mahir", "lanjutan", "professional", "professional working",
                  "full professional", "fluent"],
+    "basic": ["basic", "beginner", "elementary", "dasar", "pemula"],
+    "intermediate": ["intermediate", "conversational", "limited working", "menengah"],
+    "fluent": ["fluent", "full professional", "advanced", "fasih", "lancar", "mahir"],
     "native": ["native", "fluent", "fasih", "mother tongue", "bahasa ibu", "native or bilingual"],
     "immediately": ["segera", "immediately", "asap", "dapat segera",
                     "none, i'm ready to go now", "less than 1 month", "kurang dari 1 bulan"],
@@ -218,6 +225,29 @@ _GENERIC_EXPERIENCE = set(
     "bidang dalam dengan sebagai untuk ini itu posisi peran pekerjaan serupa relevan total jumlah apa "
     "sudah telah sebutkan".split()
 )
+
+
+_GENERIC_SKILL = _GENERIC_EXPERIENCE | set(
+    "any prior previous using use used software tool tools familiar knowledge skill skills able can know "
+    "apakah ada pernah memakai menggunakan pakai menguasai keahlian kemampuan aplikasi bisa mampu dapat".split()
+)
+
+
+def skill_claim(question: str, known_terms) -> bool:
+    """"Punya pengalaman X?" boleh dijawab Ya: seluruh topiknya ada di profile.yaml.
+
+    Sisa kata sekecil apa pun ("expert", "5 tahun", skill lain) berarti pertanyaannya
+    lebih dari sekadar X, jadi tidak diklaim.
+    """
+    import score
+    rest = f" {core.norm(question)} "
+    known = sorted((core.norm(v) for t in known_terms or [] for v in score.term_variants(str(t))),
+                   key=len, reverse=True)
+    found = False
+    for term in filter(None, known):
+        if f" {term} " in rest:
+            rest, found = rest.replace(f" {term} ", " "), True
+    return found and all(w in _GENERIC_SKILL for w in rest.split())
 
 
 def experience_answer(question: str, screen: dict) -> str:

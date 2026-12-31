@@ -22,7 +22,7 @@ def test_pipeline_score_coverletter_manual_list(tmp_path, monkeypatch):
     db = tmp_path / "jobs.db"
     monkeypatch.setattr(core, "DB", db)
     monkeypatch.setattr(coverletter, "OUT", tmp_path / "coverletters")
-    monkeypatch.setattr(coverletter, "PROFILE", core.HERE / "profile.yaml")
+    monkeypatch.setattr(coverletter, "PROFILE", core.TEMPLATE_DIR / "profile.yaml")
 
     conn = core.connect()
     conn.execute(

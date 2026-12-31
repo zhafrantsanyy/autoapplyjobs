@@ -8,6 +8,7 @@ import hashlib
 import html
 import os
 import re
+import shutil
 import sqlite3
 import sys
 import tempfile
@@ -25,6 +26,8 @@ OUT = HERE / "out"
 CV_DIR = HERE / "cv"
 COVERLETTER_DIR = OUT / "coverletters"
 BRIEF_DIR = OUT / "briefs"
+TEMPLATE_DIR = HERE / "templates"
+USER_FILES = ("profile.yaml", "screening.yaml", "config.yaml")
 
 DEFAULT_DAILY_LIMIT = 10
 
@@ -163,17 +166,36 @@ def load_yaml(path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def ensure_user_files() -> None:
+    """Buat file isian pribadi dari templates/ kalau belum ada (tidak pernah menimpa)."""
+    for name in USER_FILES:
+        path = HERE / name
+        if not path.exists() and (TEMPLATE_DIR / name).exists():
+            shutil.copyfile(TEMPLATE_DIR / name, path)
+            harden_file(path)
+
+
+def _load_user(name: str) -> dict:
+    ensure_user_files()
+    return load_yaml(HERE / name)
+
+
+def search_keywords(cfg: dict, profile: dict) -> list[str]:
+    """Kata kunci pencarian; kalau tidak diisi, pakai posisi yang dicari."""
+    return [str(k) for k in cfg.get("keywords") or profile.get("target_roles") or []]
+
+
 def load_config() -> dict:
-    return load_yaml(HERE / "config.yaml")
+    return _load_user("config.yaml")
 
 
 def load_profile() -> dict:
-    return load_yaml(HERE / "profile.yaml")
+    return _load_user("profile.yaml")
 
 
 def load_screen() -> dict:
     """screening.yaml + `known_terms`: skill & peran dari profile.yaml yang boleh diklaim."""
-    screen = load_yaml(HERE / "screening.yaml")
+    screen = _load_user("screening.yaml")
     if screen:
         profile = load_profile()
         screen["known_terms"] = [
@@ -645,6 +667,9 @@ def validate_setup_details(profile: dict | None, screen: dict | None,
             problems.append(("placeholder", f"profile.yaml: '{field}' belum diisi"))
         elif is_placeholder(val):
             problems.append(("placeholder", f"profile.yaml: '{field}' masih placeholder ({val!r})"))
+    for field in ("target_roles", "skills", "tahun_pengalaman", "level"):
+        if field in profile and profile[field] in (None, "", []):
+            problems.append(("placeholder", f"profile.yaml: '{field}' belum diisi"))
     email = str(profile.get("email") or "")
     if email and "@" not in email:
         problems.append(("config", "profile.yaml: 'email' tidak valid"))

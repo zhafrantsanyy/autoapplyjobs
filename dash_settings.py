@@ -162,6 +162,7 @@ def _commit(name: str, text: str, new: str, expected: dict) -> bool:
 
 
 def _read(name: str) -> tuple[str, dict]:
+    core.ensure_user_files()
     path = core.HERE / name
     text = path.read_text(encoding="utf-8") if path.exists() else ""
     if not path.exists():
@@ -261,9 +262,16 @@ def save_profile(form: dict) -> bool:
                        ("lokasi_diterima", "Lokasi"), ("dealbreaker", "Kata yang dilewati")):
         if key in form:
             ch[key] = _items(form[key], label)
-            if not ch[key] and key != "dealbreaker":
+            if not ch[key] and key in ("target_roles", "skills"):
                 raise SettingsError(f"{label} minimal satu")
-    return _apply_keys("profile.yaml", ch)
+    changed = _apply_keys("profile.yaml", ch)
+    if "tahun_pengalaman" in ch:
+        # satu isian untuk dua file; teks yang disunting sendiri tidak ditimpa
+        old = str(_read("screening.yaml")[1].get("years_experience_text") or "")
+        if not _real(old) or current.get("tahun_pengalaman") != ch["tahun_pengalaman"]:
+            changed |= _apply_keys("screening.yaml",
+                                   {"years_experience_text": years_text(ch["tahun_pengalaman"])})
+    return changed
 
 
 # ------------------------------------------------------------------ config.yaml
@@ -286,8 +294,6 @@ def save_config(form: dict) -> bool:
     ch: dict = {}
     if "keywords" in form:
         ch["keywords"] = _items(form["keywords"], "Kata kunci")
-        if not ch["keywords"]:
-            raise SettingsError("Kata kunci minimal satu")
     if "exclude_title" in form:
         ch["exclude_title"] = _items(form["exclude_title"], "Judul yang dibuang")
     if "portals" in form:
@@ -311,22 +317,28 @@ RULE_FIELDS: dict[str, tuple[str, ...]] = {
     "headline": ("linkedin headline",),
     "summary": ("profile summary",),
     "relevant_experience": ("describe your relevant experience",),
+    "linkedin_url": ("linkedin url",),
+    "github_url": ("github url",),
+    "portfolio_url": ("portfolio url", "blog or portfolio"),
     "university": ("^school",),
+    "study_field": ("^discipline",),
     "current_company": ("current company",),
     "current_title": ("current (job )?title",),
     "current_location": ("current location",),
-    "linkedin_url": ("linkedin url",),
-    "github_url": ("github url",),
-    "portfolio_url": ("portfolio url",),
+    "nationality": ("right to work",),
+    "work_permit": ("bekerja di indonesia",),
+    "notice_period": ("notice period", "kapan (bisa|dapat) mulai"),
+    "english_level": ("english proficiency", "proficiency in english", "rate your english"),
+    "indonesian_level": ("proficiency in indonesian",),
+    "willing_relocate": ("relokasi|berpindah",),
+    "willing_onsite": ("work from office",),
+    "willing_overtime": ("lembur",),
+    "willing_travel": ("business trip|",),
 }
-SALARY_FIELDS: dict[str, tuple[str, ...]] = {
-    "expected_salary": ("desired salary", "take home pay"),
-    "current_salary": ("last salary received", "current monthly (gross )?salary"),
-}
-SCREEN_TEXTS = {
-    "expected_salary_text": "Ekspektasi gaji (teks)",
-    "years_experience_text": "Lama pengalaman",
-    "qualification_text": "Pendidikan terakhir",
+# gaji disimpan sebagai teks rupiah; aturan lama yang menulis angka langsung ikut diperbarui
+SALARY_FIELDS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "expected_salary": ("expected_salary_text", ("desired salary", "take home pay")),
+    "current_salary": ("current_salary_text", ("last salary received", "current monthly (gross )?salary")),
 }
 _NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)*")
 
@@ -340,20 +352,24 @@ def _rule_indexes(rules: list[dict], keys: tuple[str, ...]) -> list[int]:
     return [i for i, r in enumerate(rules) if any(k in str(r.get("match") or "") for k in keys)]
 
 
+def _real(value) -> str:
+    """Nilai untuk ditampilkan di form; teks contoh dianggap kosong."""
+    text = "" if value is None else str(value)
+    return "" if core.is_placeholder(text) else text
+
+
 def read_screening() -> dict:
     s = _read("screening.yaml")[1]
     rules = _rules(s)
-    out: dict = {k: str(s.get(k) or "") for k in SCREEN_TEXTS}
-    for field, keys in {**RULE_FIELDS, **SALARY_FIELDS}.items():
+    form: dict = {"qualification_text": _real(s.get("qualification_text"))}
+    for field, (key, _old) in SALARY_FIELDS.items():
+        form[field] = core.salary_digits(_real(s.get(key)))
+    for field, keys in RULE_FIELDS.items():
         idx = _rule_indexes(rules, keys)
-        val = str(rules[idx[0]].get("value") or "") if idx else None
-        if val is not None and core.is_placeholder(val):
-            val = ""
-        if val and field in SALARY_FIELDS:
-            val = core.salary_digits(val)
-        out[field] = val         # None = aturannya tidak ada di file, isian disembunyikan
+        # None = aturannya tidak ada di file, isian disembunyikan
+        form[field] = _real(rules[idx[0]].get("value")) if idx else None
     return {
-        "form": out,
+        "form": form,
         "rules": [{"index": i, "match": str(r.get("match") or ""), "value": str(r.get("value", "")),
                    "placeholder": core.is_placeholder(str(r.get("value", "")))}
                   for i, r in enumerate(rules)],
@@ -361,38 +377,60 @@ def read_screening() -> dict:
     }
 
 
+def rupiah(amount: int) -> str:
+    return "Rp " + f"{amount:,}".replace(",", ".")
+
+
+def fill_screening(text: str, form: dict) -> tuple[str, dict]:
+    """Terapkan isian form ke isi screening.yaml → (teks baru, isi yang diharapkan).
+
+    Isian kosong berarti belum diisi: nilai lama dibiarkan, kecuali gaji saat ini yang
+    memang boleh kosong (bot berhenti kalau ditanya).
+    """
+    data = _parse(text, "screening.yaml")
+    expected, rules = copy.deepcopy(data), _rules(data)
+    top: dict[str, str] = {}
+    updates: dict[int, str] = {}
+
+    qualification = _text(form.get("qualification_text"), "Pendidikan terakhir", 200)
+    if qualification:
+        top["qualification_text"] = qualification
+    for field, (key, old_rules) in SALARY_FIELDS.items():
+        raw = str(form.get(field) if form.get(field) is not None else "").strip()
+        if raw:
+            amount = _number(raw, "Gaji")
+            top[key] = rupiah(amount)
+            for i in _rule_indexes(rules, old_rules):
+                old = str(rules[i].get("value") or "")
+                if _NUMBER_RE.search(old):
+                    updates[i] = _NUMBER_RE.sub(str(amount), old, count=1)
+        elif field == "current_salary" and field in form:
+            top[key] = ""
+    for field, keys in RULE_FIELDS.items():
+        val = _text(form.get(field), field)
+        if val:
+            updates.update({i: val for i in _rule_indexes(rules, keys)})
+
+    new = text
+    for key, val in top.items():
+        if expected.get(key) != val:
+            new = set_scalar(new, key, val)
+            expected[key] = val
+    for i, val in updates.items():
+        if rules[i].get("value") != val:
+            new = set_rule_value(new, i, val)
+            expected["rules"][i]["value"] = val
+    return new, expected
+
+
 def save_screening(form: dict) -> bool:
     with _LOCK:
-        text, data = _read("screening.yaml")
-        new, expected = text, copy.deepcopy(data)
-        rules = _rules(data)
+        text, _data = _read("screening.yaml")
+        return _commit("screening.yaml", text, *fill_screening(text, form))
 
-        for key, label in SCREEN_TEXTS.items():
-            if key not in form:
-                continue
-            val = _text(form[key], label, 200)
-            if not val:
-                raise SettingsError(f"{label} wajib diisi")
-            if val != expected.get(key):
-                new = set_scalar(new, key, val)
-                expected[key] = val
 
-        updates: dict[int, str] = {}
-        for field, keys in RULE_FIELDS.items():
-            val = _text(form.get(field), field)
-            if val:              # kosong = belum diisi, biarkan nilai lama
-                updates.update({i: val for i in _rule_indexes(rules, keys)})
-        for field, keys in SALARY_FIELDS.items():
-            if str(form.get(field) or "").strip():
-                num = str(_number(form[field], "Gaji", 1))
-                for i in _rule_indexes(rules, keys):
-                    old = str(rules[i].get("value") or "")
-                    updates[i] = _NUMBER_RE.sub(num, old, count=1) if _NUMBER_RE.search(old) else num
-        for i, val in updates.items():
-            if str(rules[i].get("value")) != val:
-                new = set_rule_value(new, i, val)
-                expected["rules"][i]["value"] = val
-        return _commit("screening.yaml", text, new, expected)
+def years_text(years: int) -> str:
+    return "1 year" if years == 1 else f"{years} years"
 
 
 def update_rule(index, match: str, value) -> bool:

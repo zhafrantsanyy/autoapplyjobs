@@ -45,12 +45,15 @@ def _quick_answers() -> dict:
         "linkedin_url": "https://www.linkedin.com/in/budi",
         "github_url": "",
         "portfolio_url": "",
+        "notice_period": "1 month", "nationality": "Indonesian citizen", "work_permit": "Yes",
+        "english_level": "Advanced", "indonesian_level": "Native",
+        "willing_relocate": "No", "willing_onsite": "Yes", "willing_overtime": "Yes", "willing_travel": "Yes",
     }
 
 
 def test_quickstart_apply_answers_clears_all_placeholders():
-    profile_text = (core.HERE / "profile.yaml").read_text(encoding="utf-8")
-    screen_text = (core.HERE / "screening.yaml").read_text(encoding="utf-8")
+    profile_text = (core.TEMPLATE_DIR / "profile.yaml").read_text(encoding="utf-8")
+    screen_text = (core.TEMPLATE_DIR / "screening.yaml").read_text(encoding="utf-8")
     new_p, new_s = quickstart.apply_answers(profile_text, screen_text, _quick_answers())
 
     p = yaml.safe_load(new_p)
@@ -66,7 +69,7 @@ def test_quickstart_apply_answers_clears_all_placeholders():
     # komentar lain di profile tetap ada
     assert "PROFIL PELAMAR" in new_p
 
-    assert s["expected_salary_text"] == "Rp 12 million"
+    assert s["expected_salary_text"] == "Rp 12.000.000"
     assert s["years_experience_text"] == "3 years"
     assert "GANTI:" not in new_s
     assert "NAMA UNIVERSITASMU" not in new_s
@@ -74,8 +77,8 @@ def test_quickstart_apply_answers_clears_all_placeholders():
     assert "NAMA PERUSAHAAN SEKARANG" not in new_s
     values = [str(r.get("value")) for r in s["rules"]]
     assert "Manajemen" in values and "Bandung, Indonesia" in values
-    assert jsa.match_rule("What is your desired salary?", s) == "Rp 12 million"
-    assert jsa.match_rule("Berapa gaji kamu saat ini?", s) == "Rp 9 million"
+    assert jsa.match_rule("What is your desired salary?", s) == "Rp 12.000.000"
+    assert jsa.match_rule("Berapa gaji kamu saat ini?", s) == "Rp 9.000.000"
     assert "Universitas Indonesia" in values
     assert "PT Maju Jaya" in values
     assert "budi@example.id" not in new_s  # email pribadi tidak bocor ke screening

@@ -220,7 +220,7 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(body, dict):
             raise ApiError(400, "Data tidak valid")
         handler = {
-            "/api/settings/profile": lambda: self._save(settings.save_profile, body),
+            "/api/settings/profile": lambda: self._save_profile(body),
             "/api/settings/screening": lambda: self._save(settings.save_screening, body),
             "/api/settings/config": lambda: self._save(settings.save_config, body),
             "/api/rule": lambda: self._rule(body),
@@ -237,6 +237,18 @@ class Handler(BaseHTTPRequestHandler):
     def _save(self, fn, body: dict) -> None:
         self._json({"message": "Tersimpan" if fn(body) else "Tidak ada perubahan",
                     "problems": data.problems()})
+
+    def _save_profile(self, body: dict) -> None:
+        changed = settings.save_profile(body)
+        # skill & posisi di profil menentukan apa yang dikenali di CV, jadi CV dibaca ulang
+        conn = core.connect()
+        try:
+            has_cv = bool(data.cv_files(conn))
+        finally:
+            conn.close()
+        if changed and has_cv:
+            self.server.runner.start(*plan("cv_scan", {}))
+        self._json({"message": "Tersimpan" if changed else "Tidak ada perubahan", "problems": data.problems()})
 
     def _rule(self, body: dict) -> None:
         if "index" in body:

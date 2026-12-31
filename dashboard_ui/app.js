@@ -343,7 +343,7 @@ async function openJob(p, id, refresh) {
 const APP_TABS = [["tindakan", "Perlu tindakan", "actions"], ["terkirim", "Terkirim", "submitted"], ["followup", "Waktunya follow up", "followup"], ["gagal", "Gagal", "failed"], ["semua", "Semua", ""]];
 const HINT = {
   queued: "Formulir sudah terisi dan tab Chrome-nya masih terbuka. Cek screenshot, lalu kirim.",
-  needs_review: "Ada pertanyaan yang belum punya jawaban. Tambahkan di menu Pertanyaan, atau isi sendiri di situsnya.",
+  needs_review: "Ada pertanyaan yang belum punya jawaban. Jawab di menu Pertanyaan supaya dicoba lagi otomatis, atau isi sendiri di situsnya.",
   submit_unconfirmed: "Bot sudah menekan kirim tetapi tidak bisa memastikan hasilnya. Cek di situsnya.",
   external_site: "Lamaran dilakukan di situs perusahaan, jadi harus kamu isi sendiri.",
 };
@@ -403,7 +403,7 @@ async function pertanyaan() {
   };
   return [head("Pertanyaan", "Bot berhenti di pertanyaan yang belum punya jawaban. Jawab sekali, dipakai seterusnya."),
     open.length ? open.map(item) : h("section", { class: "card" }, empty("Tidak ada pertanyaan yang menunggu jawaban.")),
-    open.length ? h("p", { class: "small muted" }, "Setelah menjawab, buka Lamaran lalu klik Antrekan lagi pada lowongan JobStreet yang tertahan. LinkedIn dicoba ulang otomatis.") : null,
+    open.length ? h("p", { class: "small muted" }, "Setelah dijawab, lowongan yang tertahan dicoba lagi otomatis di proses lamar berikutnya.") : null,
     manual.length ? h("section", { class: "card" }, h("h2", {}, "Selalu dijawab manual"), h("p", { class: "small muted" }, "Data pribadi atau topik legal. Bot sengaja tidak menjawabnya."), h("ul", {}, manual.map((r) => h("li", {}, r.q)))) : null,
   ].flat();
 }
@@ -463,29 +463,36 @@ const SETTINGS = {
   profil({ profile: p }) {
     return settingsForm("/api/settings/profile", [
       field("Nama lengkap", txt("nama", p.nama)), field("Email", txt("email", p.email, "email")), field("Nomor telepon", txt("telepon", p.telepon, "tel"), "Contoh: +62 812 3456 7890"),
-      field("Tahun pengalaman kerja", num("tahun_pengalaman", p.tahun_pengalaman)),
-      field("Level", select("level", p.level, [["junior", "Junior"], ["mid", "Menengah"], ["senior", "Senior"]])),
+      field("Tahun pengalaman kerja", num("tahun_pengalaman", p.tahun_pengalaman), "Isi 0 kalau belum pernah kerja."),
+      field("Level", select("level", p.level, [["", "Pilih"], ["junior", "Junior"], ["mid", "Menengah"], ["senior", "Senior"]])),
       field("Bahasa surat lamaran", select("cover_letter_language", p.cover_letter_language || "id", [["id", "Indonesia"], ["en", "Inggris"]])),
       field("Gaji minimum per bulan (Rp)", num("gaji_minimum", p.gaji_minimum), "Lowongan yang jelas di bawah angka ini dilewati. Isi 0 kalau tidak mau disaring."),
-      tagField("Posisi yang dicari", "target_roles", p.target_roles), tagField("Skill", "skills", p.skills, "Tulis hanya yang benar-benar kamu kuasai dan ada di CV."),
-      tagField("Lokasi yang diterima", "lokasi_diterima", p.lokasi_diterima), tagField("Lewati kalau judul memuat", "dealbreaker", p.dealbreaker)]);
+      tagField("Posisi yang dicari", "target_roles", p.target_roles, "Contoh: perawat, staf akuntansi, seo specialist. Dipakai juga sebagai kata kunci pencarian."), tagField("Skill", "skills", p.skills, "Tulis hanya yang benar-benar kamu kuasai dan ada di CV. Bot menjawab Ya untuk pertanyaan tentang skill di daftar ini."),
+      tagField("Lokasi yang diterima", "lokasi_diterima", p.lokasi_diterima, "Lowongan di luar kota ini dilewati, kecuali remote. Kosongkan untuk semua lokasi."), tagField("Lewati kalau judul memuat", "dealbreaker", p.dealbreaker, "Contoh: magang, freelance")]);
   },
   jawaban({ screening: { form: f, positive_fallback } }) {
-    const has = (k, el) => (f[k] === null ? null : el());
-    const text = num("expected_salary", f.expected_salary), label = txt("expected_salary_text", f.expected_salary_text);
-    text.addEventListener("input", () => { const n = Number(text.value); if (n >= 100000) label.value = `Rp ${n / 1e6} million`; });
+    const F = (k, label, make, hint, wide) => (f[k] === null || f[k] === undefined ? null : field(label, make(k, f[k]), hint, wide));
+    const pick = (opts) => (k, v) => select(k, v, [["", "Pilih"], ...opts.map((o) => (Array.isArray(o) ? o : [o, o])), ...(v && !opts.some((o) => (Array.isArray(o) ? o[0] : o) === v) ? [[v, v]] : [])]);
+    const yes = pick([["Yes", "Ya"], ["No", "Tidak"]]);
+    const level = pick([["Basic", "Dasar"], ["Intermediate", "Menengah"], ["Advanced", "Mahir"], ["Fluent", "Lancar"], ["Native", "Bahasa ibu"]]);
+    const area = (k, v) => h("textarea", { name: k, value: v });
+    const group = (t) => h("h2", { class: "wide group" }, t);
     return [positive_fallback ? h("div", { class: "notice bad" }, "positive_fallback aktif di screening.yaml: pertanyaan Ya/Tidak yang tidak dikenal dijawab Ya. Ini bisa mengklaim pengalaman yang tidak kamu punya.") : null,
-      h("p", { class: "small muted" }, "Dipakai untuk mengisi formulir lamaran. Tulis N/A kalau tidak ada."),
+      h("p", { class: "small muted" }, "Dipakai untuk mengisi formulir lamaran, jadi isi yang sebenarnya. Tulis N/A kalau tidak ada."),
       settingsForm("/api/settings/screening", [
-        has("expected_salary", () => field("Ekspektasi gaji per bulan (Rp)", text, "Angka penuh, contoh 10000000")), field("Ekspektasi gaji (teks)", label, "Untuk formulir yang meminta teks"),
-        has("current_salary", () => field("Gaji saat ini per bulan (Rp)", num("current_salary", f.current_salary), "Nilai bawaan 10000000 hanya contoh. Isi yang sebenarnya.")), field("Lama pengalaman", txt("years_experience_text", f.years_experience_text), "Contoh: 2 years"),
-        field("Pendidikan terakhir", txt("qualification_text", f.qualification_text)), has("university", () => field("Universitas", txt("university", f.university))),
-        has("current_company", () => field("Perusahaan saat ini", txt("current_company", f.current_company))), has("current_title", () => field("Jabatan saat ini", txt("current_title", f.current_title))),
-        has("current_location", () => field("Kota domisili", txt("current_location", f.current_location))), has("linkedin_url", () => field("URL LinkedIn", txt("linkedin_url", f.linkedin_url))),
-        has("github_url", () => field("URL GitHub", txt("github_url", f.github_url))), has("portfolio_url", () => field("URL portofolio", txt("portfolio_url", f.portfolio_url))),
-        has("headline", () => field("Headline profil", txt("headline", f.headline), "Contoh: SEO Specialist di e-commerce", true)),
-        has("summary", () => field("Ringkasan profil", h("textarea", { name: "summary", value: f.summary }), "2 sampai 3 kalimat", true)),
-        has("relevant_experience", () => field("Pengalaman paling relevan", h("textarea", { name: "relevant_experience", value: f.relevant_experience }), "Satu kalimat", true))])];
+        group("Gaji dan ketersediaan"),
+        F("expected_salary", "Ekspektasi gaji per bulan (Rp)", num, "Angka penuh, contoh 6000000"), F("current_salary", "Gaji saat ini per bulan (Rp)", num, "Boleh kosong. Bot berhenti kalau ditanya."),
+        F("notice_period", "Kapan bisa mulai kerja", pick([["Immediately", "Secepatnya"], ["2 weeks", "2 minggu"], ["1 month", "1 bulan"], ["2 months", "2 bulan"], ["3 months", "3 bulan"]])),
+        F("willing_onsite", "Bersedia kerja di kantor", yes), F("willing_relocate", "Bersedia pindah kota", yes), F("willing_overtime", "Bersedia lembur atau shift", yes), F("willing_travel", "Bersedia dinas luar kota", yes),
+        group("Pendidikan dan pekerjaan"),
+        F("qualification_text", "Pendidikan terakhir", pick([["High School (SMA/SMK)", "SMA / SMK"], ["Diploma (D3)", "D3"], ["Bachelor Degree (S1)", "S1 / D4"], ["Master Degree (S2)", "S2"], ["Doctoral Degree (S3)", "S3"]])),
+        F("university", "Nama sekolah atau universitas", txt), F("study_field", "Jurusan", txt), F("current_company", "Perusahaan saat ini atau terakhir", txt), F("current_title", "Jabatan saat ini atau terakhir", txt),
+        group("Domisili dan bahasa"),
+        F("current_location", "Kota domisili", txt, "Contoh: Bandung, Indonesia"), F("nationality", "Kewarganegaraan", txt, "Contoh: Indonesian citizen"), F("work_permit", "Boleh bekerja di Indonesia", yes),
+        F("english_level", "Bahasa Inggris", level), F("indonesian_level", "Bahasa Indonesia", level),
+        group("Profil online"),
+        F("linkedin_url", "URL LinkedIn", txt), F("github_url", "URL GitHub", txt), F("portfolio_url", "URL portofolio", txt),
+        F("headline", "Headline profil", txt, "Contoh: Perawat dengan pengalaman ruang rawat inap", true), F("summary", "Ringkasan profil", area, "2 sampai 3 kalimat", true), F("relevant_experience", "Pengalaman paling relevan", area, "Satu kalimat", true)])];
   },
   pencarian({ config: c }) {
     const portals = h("div", { class: "field wide" }, h("span", { class: "lbl" }, "Portal selain JobStreet"), h("div", { class: "row" }, c.portal_options.map((p) => h("label", { class: "check" }, h("input", { type: "checkbox", value: p, "data-portal": true, checked: c.portals.includes(p) }), portal(p)))),
@@ -494,7 +501,7 @@ const SETTINGS = {
       field("Batas lamaran per 24 jam", num("daily_apply_limit", c.daily_apply_limit), "Gabungan semua portal. Mulai dari 15 sampai 20 supaya akun aman."),
       field("Jeda permintaan LinkedIn (detik)", num("linkedin_request_delay", c.linkedin_request_delay), "Disarankan 20 atau lebih. Terlalu cepat membuat LinkedIn memblokir."),
       field("Lokasi pencarian LinkedIn", txt("location", c.location)), portals,
-      tagField("Kata kunci", "keywords", c.keywords, "Makin banyak kata kunci, makin lama pencariannya."), tagField("Buang kalau judul memuat", "exclude_title", c.exclude_title)],
+      tagField("Kata kunci", "keywords", c.keywords, "Kosongkan untuk memakai Posisi yang dicari di tab Profil. Makin banyak, makin lama pencariannya."), tagField("Buang kalau judul memuat", "exclude_title", c.exclude_title)],
     (form) => ({ portals: [...form.querySelectorAll("[data-portal]:checked")].map((x) => x.value) }));
   },
   cv({ cvs }) {
@@ -532,8 +539,8 @@ const SETTINGS = {
     };
     const draw = (q) => { const list = rules.filter((r) => (r.match + " " + r.value).toLowerCase().includes(q.toLowerCase())); body.replaceChildren(...list.map(row)); };
     draw("");
-    return [h("div", { class: "notice" }, "Aturan bawaan banyak menjawab Yes untuk pengalaman tertentu, misalnya PLC, manajemen tim, dan RPA. Periksa satu per satu dan ganti menjadi No kalau tidak sesuai, karena jawaban ini dikirim atas namamu."),
-      h("p", { class: "small muted" }, "Aturan paling atas yang cocok dengan pertanyaan yang dipakai. Nilai salary, experience, dan qualification mengambil isi tab Jawaban lamaran."),
+    return [h("div", { class: "notice" }, "Jawaban di sini dikirim atas namamu. Kalau ada yang tidak sesuai, ganti di kolom Jawab."),
+      h("p", { class: "small muted" }, "Aturan paling atas yang cocok dengan pertanyaan yang dipakai. Nilai salary, current_salary, experience, qualification, bachelor, dan skill diambil otomatis dari isian Profil dan Jawaban lamaran."),
       h("input", { type: "search", placeholder: "Cari aturan", "aria-label": "Cari aturan", oninput: (e) => draw(e.target.value) }),
       h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Kalau pertanyaan memuat"), h("th", {}, "Jawab"), h("th", {}))), body))];
   },

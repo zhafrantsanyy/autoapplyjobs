@@ -82,7 +82,7 @@ def main() -> int:
     args = ap.parse_args()
 
     cfg = core.load_config()
-    keywords = args.keyword or cfg.get("keywords") or []
+    keywords = args.keyword or core.search_keywords(cfg, core.load_profile())
     pages = args.pages if args.pages is not None else int(cfg.get("jobstreet_pages") or 1)
 
     conn = None if args.dry_run else core.connect()

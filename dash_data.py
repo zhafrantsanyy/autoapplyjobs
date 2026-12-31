@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import core
+import cv_index
 import dash_settings as settings
 import followup
 import jobstreet_apply as jsa
@@ -16,7 +17,6 @@ import manual_list
 import tracker
 from dash_runner import MIN_SCORE
 
-CV_SUFFIXES = (".pdf", ".docx", ".txt", ".md")
 # hasil yang masih menunggu tindakan pengguna
 ACTION_RESULTS = ("queued", "needs_review", "submit_unconfirmed", "external_site")
 REQUEUE_RESULTS = ("needs_review", *core.RETRYABLE_RESULTS)
@@ -67,21 +67,47 @@ def _application(row) -> dict:
 
 
 # ------------------------------------------------------------------ setup
+_PROFILE_LABELS = {
+    "nama": "nama lengkap", "email": "email", "telepon": "nomor telepon", "target_roles": "posisi yang dicari",
+    "skills": "skill", "tahun_pengalaman": "tahun pengalaman kerja", "level": "level",
+}
+
+
+def _missing_fields() -> list[str]:
+    """Isian yang belum diisi, dengan nama yang sama seperti di formulir."""
+    profile, screen = core.load_profile(), core.load_screen()
+    out = []
+    for key, label in _PROFILE_LABELS.items():
+        val = profile.get(key)
+        if (key in profile or key in ("nama", "email", "telepon")) \
+                and (val in (None, "", []) or core.is_placeholder(val)):
+            out.append(f"Profil: {label}")
+    values = [screen.get(k) or f"GANTI: {k}" for k in ("expected_salary_text", "qualification_text")]
+    if profile.get("tahun_pengalaman") not in (None, ""):
+        # dipisah dari Profil hanya kalau di sana sudah terisi
+        values.append(screen.get("years_experience_text") or "GANTI: lama pengalaman kerja")
+    values += [r.get("value") for r in screen.get("rules") or [] if isinstance(r, dict)]
+    for val in values:
+        if core.is_placeholder(val):
+            out.append("Jawaban lamaran: " + re.sub(r"^GANTI:\s*", "", str(val))[:80])
+    return out
+
+
 def problems() -> list[str]:
     """Masalah konfigurasi yang membuat bot menolak melamar."""
     try:
         details = core.validate_setup_details(core.load_profile(), core.load_screen(), core.load_config())
     except Exception as exc:  # noqa: BLE001
         return [f"File konfigurasi tidak bisa dibaca: {str(exc)[:200]}"]
-    if os.environ.get("AUTOAPPLY_ALLOW_PLACEHOLDERS") == "1":
-        details = [(k, m) for k, m in details if k != "placeholder"]
-    return list(dict.fromkeys(m for _k, m in details))
+    out = [m for k, m in details if k != "placeholder"]
+    if len(out) < len(details) and os.environ.get("AUTOAPPLY_ALLOW_PLACEHOLDERS") != "1":
+        out += _missing_fields() or [m for k, m in details if k == "placeholder"]
+    return list(dict.fromkeys(out))
 
 
 def cv_files(conn) -> list[dict]:
     indexed = {r["cv_key"]: r for r in conn.execute("SELECT cv_key, label, skills, chars FROM cvs")}
-    names = sorted(p.name for p in core.CV_DIR.iterdir()
-                   if p.suffix.lower() in CV_SUFFIXES and p.name != "README.txt") if core.CV_DIR.exists() else []
+    names = [p.name for p in cv_index.cv_files()]
     out = []
     for name in names:
         r = indexed.get(name)
@@ -98,7 +124,7 @@ def save_cv(name: str, data: bytes, overwrite: bool = False) -> str:
     name = re.split(r"[\\/]", name or "")[-1].strip()
     if not name or name.startswith(".") or re.search(r'[<>:"|?*\x00-\x1f]', name) or len(name) > 150:
         raise ActionError("Nama file tidak valid")
-    if Path(name).suffix.lower() not in CV_SUFFIXES or name.lower() == "readme.txt":
+    if Path(name).suffix.lower() not in cv_index.CV_SUFFIXES or name.lower() == "readme.txt":
         raise ActionError("Format CV harus PDF, DOCX, TXT, atau MD")
     if not data:
         raise ActionError("File kosong")
@@ -130,10 +156,9 @@ def overview(conn) -> dict:
     except Exception:  # noqa: BLE001  # YAML rusak dilaporkan lewat problems()
         cfg = {}
     one = lambda sql, *a: conn.execute(sql, a).fetchone()[0]  # noqa: E731
-    ready = one(
-        "SELECT COUNT(*) FROM jobs j WHERE portal='jobstreet' AND status='scored' AND cv_id IS NOT NULL"
-        " AND score >= ? AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.portal=j.portal"
-        " AND a.job_id=j.job_id AND a.result != 'draft')", MIN_SCORE)
+    ready = sum(not core.already_processed(conn, "jobstreet", r["job_id"]) for r in conn.execute(
+        "SELECT job_id FROM jobs WHERE portal='jobstreet' AND status='scored' AND cv_id IS NOT NULL"
+        " AND score >= ?", (MIN_SCORE,)).fetchall())
     cap, used = core.daily_cap(cfg), core.submitted_last_24h(conn)
     cvs = cv_files(conn)
     return {

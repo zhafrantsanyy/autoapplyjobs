@@ -21,9 +21,13 @@ import sys
 import time
 
 import core
+import dash_settings as settings
 
 PROFILE = core.HERE / "profile.yaml"
 SCREENING = core.HERE / "screening.yaml"
+# jawaban yang boleh dikosongkan di wizard; ditulis "N/A"
+OPTIONAL_ANSWERS = ("headline", "summary", "relevant_experience", "linkedin_url", "github_url", "portfolio_url",
+                    "university", "study_field", "current_company", "current_title")
 
 
 # ------------------------------------------------------------------ YAML helper
@@ -83,10 +87,6 @@ def _replace_list(text: str, key: str, items: list[str]) -> str:
     return "\n".join(out) + "\n"
 
 
-def _esc(value) -> str:
-    return str(value).replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ").strip()
-
-
 def _as_lines(value) -> list[str]:
     if isinstance(value, str):
         return [x.strip() for x in value.split(",") if x.strip()]
@@ -123,51 +123,23 @@ def fill_profile_text(text: str, answers: dict) -> str:
 
 
 def fill_screen_text(text: str, answers: dict) -> str:
-    """Ganti placeholder/teks contoh di screening.yaml (pure, mudah dites)."""
-    repl = {
-        "GANTI: headline LinkedIn kamu (mis. Digital Marketing & AI Operations)":
-            answers.get("headline") or "N/A",
-        "GANTI: ringkasan profil 2-3 kalimat — pengalaman, keahlian utama, domisili, dan ketersediaan kerja.":
-            answers.get("summary") or "N/A",
-        "https://www.linkedin.com/in/USERNAME": answers.get("linkedin_url") or "N/A",
-        "https://github.com/USERNAME": answers.get("github_url") or "N/A",
-        "https://example.com": answers.get("portfolio_url") or "N/A",
-        "GANTI: satu kalimat tentang pengalaman paling relevan kamu.":
-            answers.get("relevant_experience") or answers.get("summary") or "N/A",
-        "NAMA UNIVERSITASMU": answers.get("university") or "N/A",
-        "NAMA PERUSAHAAN SEKARANG": answers.get("current_company") or "N/A",
-        "JABATAN SEKARANG": answers.get("current_title") or "N/A",
-        "GANTI: jurusan kuliah": answers.get("major") or "N/A",
-        "GANTI: kota domisili, mis. Jakarta, Indonesia":
-            answers.get("current_location") or "Jakarta, Indonesia",
-    }
-    out = text
-    for old, new in repl.items():
-        if old in out and new:
-            out = out.replace(old, _esc(new))
-
-    # file lama masih menulis angka gaji langsung di beberapa aturan
-    salary_num = core.salary_digits(str(answers.get("salary_text") or ""))
-    if salary_num:
-        lines = []
-        for line in out.splitlines():
-            if "value:" in line and "10000000" in line:
-                line = line.replace("10000000", salary_num)
-            lines.append(line)
-        out = "\n".join(lines) + ("\n" if out.endswith("\n") else "")
-
+    """Isi screening.yaml dari jawaban wizard (pure, mudah dites)."""
+    form = {k: answers.get(k) for k in settings.RULE_FIELDS}
+    form["study_field"] = answers.get("major")
+    form["relevant_experience"] = answers.get("relevant_experience") or answers.get("summary")
+    for key in OPTIONAL_ANSWERS:
+        form[key] = form[key] or "N/A"
+    form["qualification_text"] = answers.get("qualification")
+    form["expected_salary"] = core.salary_digits(str(answers.get("salary_text") or ""))
+    if answers.get("current_salary"):
+        form["current_salary"] = core.salary_digits(str(answers["current_salary"]))
+    out = settings.fill_screening(text, form)[0]
     years = answers.get("tahun_pengalaman")
     if years not in (None, ""):
         try:
-            out = _replace_scalar(out, "years_experience_text", f"{int(float(years))} years")
+            out = settings.set_scalar(out, "years_experience_text", settings.years_text(int(float(years))))
         except (TypeError, ValueError):
             pass
-    if answers.get("salary_text"):
-        out = _replace_scalar(out, "expected_salary_text", str(answers["salary_text"]).strip())
-    if answers.get("qualification"):
-        out = _replace_scalar(out, "qualification_text", str(answers["qualification"]).strip())
-    if answers.get("current_salary"):
-        out = _replace_scalar(out, "current_salary_text", str(answers["current_salary"]).strip())
     return out
 
 
@@ -204,10 +176,10 @@ def _prompt_answers() -> dict:
     skills_def = ", ".join(_as_lines(cur_profile.get("skills")))
     a["skills"] = _as_lines(_ask("Skill utama (pisahkan dengan koma)", skills_def))
     locs_def = ", ".join(_as_lines(cur_profile.get("lokasi_diterima")))
-    a["lokasi_diterima"] = _as_lines(_ask("Kota/lokasi diterima (pisahkan dengan koma)", locs_def or "jakarta, remote, indonesia"))
-    years = _ask("Tahun pengalaman kerja", str(cur_profile.get("tahun_pengalaman") or 2))
+    a["lokasi_diterima"] = _as_lines(_ask("Kota/lokasi diterima (pisahkan dengan koma, kosong = semua)", locs_def))
+    years = need("Tahun pengalaman kerja (0 kalau belum pernah)", str(cur_profile.get("tahun_pengalaman") or ""))
     a["tahun_pengalaman"] = years
-    a["level"] = _ask("Level (junior/mid/senior)", str(cur_profile.get("level") or "mid")).lower()
+    a["level"] = need("Level (junior/mid/senior)", str(cur_profile.get("level") or "junior")).lower()
     lang = _ask("Bahasa surat lamaran (id/en)", "id").lower()
     if lang in ("id", "en"):
         a["cover_letter_language"] = lang
@@ -223,10 +195,19 @@ def _prompt_answers() -> dict:
     a["major"] = _ask("Jurusan kuliah", "")
     a["current_company"] = _ask("Perusahaan saat ini (N/A kalau tidak ada)", "N/A")
     a["current_title"] = _ask("Jabatan saat ini (N/A kalau tidak ada)", "N/A")
-    a["current_location"] = _ask("Kota domisili", "Jakarta, Indonesia")
-    a["qualification"] = _ask("Pendidikan terakhir", "Bachelor Degree (S1)")
-    a["salary_text"] = _ask("Ekspektasi gaji (teks, mis. Rp 10 million)", "Rp 10 million")
+    a["current_location"] = need("Kota domisili, mis. Bandung, Indonesia")
+    a["qualification"] = need("Pendidikan terakhir, mis. Bachelor Degree (S1) atau High School (SMA/SMK)")
+    a["salary_text"] = need("Ekspektasi gaji per bulan, mis. Rp 6.000.000")
     a["current_salary"] = _ask("Gaji saat ini/terakhir (kosongkan = bot berhenti kalau ditanya)", "")
+    a["notice_period"] = need("Kapan bisa mulai kerja (Immediately / 2 weeks / 1 month)")
+    a["english_level"] = need("Kemampuan bahasa Inggris (Basic/Intermediate/Advanced/Fluent/Native)")
+    a["indonesian_level"] = need("Kemampuan bahasa Indonesia (Basic/Intermediate/Advanced/Fluent/Native)")
+    a["nationality"] = need("Kewarganegaraan, mis. Indonesian citizen")
+    a["work_permit"] = need("Boleh bekerja di Indonesia (Yes/No)")
+    a["willing_relocate"] = need("Bersedia pindah kota (Yes/No)")
+    a["willing_onsite"] = need("Bersedia kerja di kantor (Yes/No)")
+    a["willing_overtime"] = need("Bersedia lembur atau shift (Yes/No)")
+    a["willing_travel"] = need("Bersedia dinas luar kota (Yes/No)")
     a["linkedin_url"] = _ask("URL LinkedIn (kosongkan = N/A)", "")
     a["github_url"] = _ask("URL GitHub (kosongkan = N/A)", "")
     a["portfolio_url"] = _ask("URL portfolio/website (kosongkan = N/A)", "")
@@ -238,6 +219,7 @@ def main() -> int:
     ap.add_argument("--show-only", action="store_true", help="tampilkan pertanyaan tanpa menulis file (uji coba)")
     args = ap.parse_args()
 
+    core.ensure_user_files()
     if not PROFILE.exists() or not SCREENING.exists():
         print("profile.yaml / screening.yaml tidak ditemukan. Jalankan dari folder autoapply.")
         return 1

@@ -54,6 +54,7 @@ if errorlevel 1 (
   exit /b 1
 )
 
+.venv\Scripts\python.exe -c "import core; core.ensure_user_files()"
 if not exist data mkdir data
 if not exist out\coverletters mkdir out\coverletters
 if not exist out\briefs mkdir out\briefs

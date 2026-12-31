@@ -4,6 +4,7 @@ from __future__ import annotations
 import pytest
 
 import core
+import dash_settings as settings
 import jobstreet_apply as jsa
 import matching as m
 
@@ -77,7 +78,9 @@ def test_text_answer(label, want, numeric, expected):
 # ------------------------------------------------------------------ screening.yaml bawaan
 @pytest.fixture
 def screen():
-    s = core.load_yaml(core.HERE / "screening.yaml")
+    choices = {"work_permit": "Yes", "willing_relocate": "Yes", "notice_period": "1 month"}
+    text = (core.TEMPLATE_DIR / "screening.yaml").read_text(encoding="utf-8")
+    s = settings.fill_screening(text, choices)[1]
     s.update(expected_salary_text="Rp 10 million", years_experience_text="2 years",
              qualification_text="Bachelor Degree (S1)", known_terms=["seo", "google ads"])
     return s
@@ -117,6 +120,27 @@ def test_default_rules_still_answer_safe_questions(screen, question, answer):
     assert jsa.match_rule(question, screen) == answer
 
 
+@pytest.mark.parametrize("question", [
+    "Are you willing to relocate?", "Bersedia bekerja shift?", "Kota domisili kamu?", "LinkedIn URL",
+])
+def test_unfilled_template_text_is_never_typed(question):
+    raw = core.load_yaml(core.TEMPLATE_DIR / "screening.yaml")
+    assert not jsa.match_rule(question, raw)
+
+
+@pytest.mark.parametrize("question,known,claimed", [
+    ("Apakah kamu punya pengalaman pemasangan infus?", ["pemasangan infus"], True),
+    ("Do you have experience using Accurate software?", ["accurate"], True),
+    ("Apakah kamu pernah menggunakan SAP?", ["accurate"], False),
+    ("Do you have experience in SEO and Kubernetes?", ["seo"], False),     # sebagian saja
+    ("Are you an expert in SEO?", ["seo"], False),
+    ("Do you have at least 5 experience in SEO?", ["seo"], False),
+    ("Do you have experience?", ["seo"], False),
+])
+def test_skill_claim_needs_whole_topic(question, known, claimed):
+    assert m.skill_claim(question, known) is claimed
+
+
 def test_degree_answer_follows_qualification(screen):
     screen["qualification_text"] = "SMA"
     assert not jsa.match_rule("Do you have a bachelor degree?", screen)
@@ -124,7 +148,7 @@ def test_degree_answer_follows_qualification(screen):
 
 def test_default_config_requires_real_values():
     problems = "\n".join(core.validate_setup(
-        {"nama": "A", "email": "a@b.id", "telepon": "1"}, core.load_yaml(core.HERE / "screening.yaml")))
+        {"nama": "A", "email": "a@b.id", "telepon": "1"}, core.load_yaml(core.TEMPLATE_DIR / "screening.yaml")))
     for key in ("expected_salary_text", "years_experience_text", "qualification_text"):
         assert key in problems
 

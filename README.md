@@ -39,8 +39,8 @@ Yang perlu diketahui:
   hasil yang tidak pasti (misalnya captcha).
 - **Hentikan** menunggu lamaran yang sedang diisi selesai dan tercatat dulu.
   Menutup paksa jendela hitamnya bisa membuat lamaran terkirim tapi tidak tercatat.
-- Lowongan JobStreet yang tertahan pertanyaan tidak dicoba ulang otomatis. Setelah
-  menjawab pertanyaannya, klik **Antrekan lagi** di menu Lamaran.
+- Lowongan yang tertahan pertanyaan dicoba lagi otomatis setelah kamu menjawabnya.
+  **Antrekan lagi** di menu Lamaran memaksa coba ulang, termasuk untuk yang gagal teknis.
 - Dashboard hanya bisa dibuka dari laptop ini dan tidak punya opsi untuk dibuka ke jaringan.
 - File YAML tetap bisa diedit manual. Sebelum menyimpan, dashboard membuat cadangan
   `*.bak-dash-*` (10 terbaru).
@@ -83,9 +83,10 @@ autoapply/
 ├─ preflight.py         ← cek konfigurasi sebelum melamar
 ├─ core.py              ← modul bersama: DB, migrasi, kuota, util, validasi
 ├─ tracker.py           ← helper laporan (Excel & Google Sheets)
-├─ profile.yaml         ← EDIT: profil & skill kamu
-├─ screening.yaml       ← EDIT: jawaban pertanyaan screening
-├─ config.yaml          ← pengaturan pencarian, batas harian, jeda LinkedIn
+├─ templates/           ← contoh kosong untuk tiga file di bawah
+├─ profile.yaml         ← EDIT: profil & skill kamu (dibuat otomatis)
+├─ screening.yaml       ← EDIT: jawaban pertanyaan screening (dibuat otomatis)
+├─ config.yaml          ← pencarian, batas harian, jeda LinkedIn (dibuat otomatis)
 ├─ requirements.txt     ← daftar library
 ├─ cv/                  ← TARUH file PDF CV kamu di sini
 ├─ out/                 ← hasil: surat lamaran, screenshot bukti
@@ -155,7 +156,8 @@ Di jendela Chrome itu:
 
 ## 5. Isi profil kamu — `profile.yaml`
 
-Buka dengan Notepad / VS Code. Ganti minimal:
+File ini dibuat otomatis dari `templates/` saat pertama dijalankan (`setup.bat`),
+dan tidak ikut Git. Buka dengan Notepad / VS Code. Isi minimal (contoh):
 
 ```yaml
 nama: "Nama Lengkap Kamu"
@@ -163,16 +165,16 @@ email: "emailkamu@gmail.com"
 telepon: "+62 8xx xxxx xxxx"
 
 target_roles:          # posisi yang kamu cari
-  - digital marketing
-  - seo specialist
+  - staf akuntansi
+  - accounting staff
 
 tahun_pengalaman: 2
 level: "mid"           # junior | mid | senior
 
 skills:                # skill kamu, makin sesuai CV makin bagus skornya
-  - python
-  - seo
-  - google ads
+  - pembukuan
+  - excel
+  - accurate
 
 lokasi_diterima:       # kota yang kamu mau; di luar ini DILEWATI (kecuali remote)
   - jakarta
@@ -215,13 +217,7 @@ Ini aturan untuk menjawab pertanyaan yang muncul saat melamar
 | `qualification_text` | pendidikan terakhir, mis. `"Bachelor Degree (S1)"` |
 | `current_salary_text` | gaji saat ini/terakhir (kosong = bot berhenti kalau ditanya) |
 | `skill_years` | lama pengalaman per skill, mis. `seo: 2` (opsional) |
-| `GANTI: jurusan kuliah` | jurusanmu |
-| `- match: "^school"` → `value:` | nama universitasmu |
-| `current company` → `value:` | nama perusahaan kamu sekarang |
-| `current title` → `value:` | jabatan kamu sekarang |
-| `current location` → `value:` | kota kamu |
-| `GANTI: headline LinkedIn...`, `GANTI: ringkasan profil...`, `GANTI: satu kalimat...` | headline, ringkasan, pengalaman singkat (atau pakai `quickstart.py`) |
-| `https://.../USERNAME`, `https://example.com` | URL LinkedIn/GitHub/portfolio (boleh `N/A`) |
+| Semua `value: "GANTI: ..."` | jawabanmu untuk hal yang disebut di teksnya: domisili, pendidikan, bahasa, kesediaan lembur, URL profil, dan lainnya (boleh `N/A`) |
 
 **Cara kerja aturannya:**
 
@@ -234,7 +230,7 @@ Ini aturan untuk menjawab pertanyaan yang muncul saat melamar
   (tidak pernah di-fallback), mis. pertanyaan EEO/data pribadi (agama, gender,
   tanggal lahir, disabilitas, KTP/NPWP, sponsorship visa), SIM, gaji yang
   dipotong. Tambah pola lain di sini kalau perlu.
-- Klaim skill (`value: "skill:seo"`) dijawab "Yes" **hanya** kalau skill itu ada di
+- "Punya pengalaman X?" (`value: skill`, atau `value: "skill:seo"` untuk skill tertentu) dijawab "Yes" **hanya** kalau skill itu ada di
   `profile.yaml`. "Berapa tahun pengalaman X" juga berhenti kalau X tidak ada di
   `skill_years`, `skills`, maupun `target_roles`.
 - Pertanyaan centang ("tools apa yang kamu kuasai?") hanya mencentang yang ada di
@@ -520,10 +516,14 @@ wajib cocok dan file state dihapus setelah dipakai. Jangan pernah push token ke 
 
 ### Update dari versi lama
 
+`profile.yaml`, `screening.yaml`, dan `config.yaml` sekarang tidak ikut Git. Kalau kamu
+sudah mengisinya, **salin dulu ketiganya ke luar folder** sebelum `git pull` atau
+menimpa folder, lalu kembalikan `profile.yaml` dan `config.yaml` setelahnya.
+
 `screening.yaml` versi lama menjawab "Yes" untuk banyak hal yang belum tentu benar
 (PLC/SCADA, IoT, LLM di produksi, izin kerja di negara mana pun). Kalau kamu sudah
-mengisi file lama, jangan dipakai lagi: ambil versi baru lalu isi ulang dengan
-`quickstart.py`. Cek juga lamaran lama berstatus `submitted`, karena versi lama bisa
+mengisi file lama, jangan dipakai lagi: biarkan versi baru dibuat otomatis lalu isi ulang lewat
+dashboard. Cek juga lamaran lama berstatus `submitted`, karena versi lama bisa
 mencatatnya walau sebenarnya gagal.
 
 ---
@@ -545,10 +545,9 @@ mencatatnya walau sebenarnya gagal.
   (`external_site`) — itu tanda harus dilamar manual. Waspadai juga lowongan
   yang meminta biaya pendaftaran / kontak hanya via WhatsApp/Telegram.
 - File CV, `profile.yaml`, `screening.yaml`, token Google, dan database ada di
-  laptop kamu saja. `profile.yaml` & `screening.yaml` adalah TEMPLATE yang
-  di-track git — setelah diisi data asli (nama, email, telepon, gaji, perusahaan),
-  JANGAN push ke repo publik. File sensitif lain (`data/`, `out/`, `.venv/`,
-  token, backup `*.bak-*`) sudah di-gitignore.
+  laptop kamu saja dan sudah di-gitignore. Yang ikut Git hanya contoh kosong di
+  `templates/`. **Jangan mengirim folder yang sudah kamu pakai ke orang lain**: isinya
+  data pribadimu.
 
 ---
 

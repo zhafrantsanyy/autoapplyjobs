@@ -441,7 +441,10 @@ def match_rule(question: str, screen: dict) -> str | None:
             if re.search(pat, q, re.I):
                 if rule.get("value") == "experience":
                     return matching.experience_answer(q, screen)
-                return resolve_value(rule.get("value", ""), screen)
+                if rule.get("value") == "skill":
+                    return "Yes" if matching.skill_claim(q, screen.get("known_terms")) else ""
+                value = resolve_value(rule.get("value", ""), screen)
+                return "" if core.is_placeholder(value) else value      # belum diisi = berhenti
         except re.error:
             continue
     return None
