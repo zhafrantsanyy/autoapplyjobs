@@ -16,6 +16,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import threading
 import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -38,6 +39,9 @@ CDP_URL = "http://127.0.0.1:9222/json/version"
 APP_ID = "autoapply-dashboard"
 LOGIN_PAGES = ("https://id.jobstreet.com", "https://www.linkedin.com/login")
 DEFAULT_PORT = 8765
+PORTS = range(DEFAULT_PORT, DEFAULT_PORT + 10)
+# diisi "1" kalau berjalan tanpa jendela (aplikasi Mac): dashboard menampilkan tombol Tutup
+BACKGROUND_ENV = "AUTOAPPLY_BACKGROUND"
 MAX_JSON = 1_000_000
 MAX_CV = 20_000_000
 # koneksi ke localhost tidak boleh lewat proxy sistem
@@ -60,6 +64,9 @@ def chrome_ready() -> bool:
 
 def chrome_path() -> str | None:
     """Lokasi Google Chrome di laptop ini."""
+    if sys.platform == "darwin":
+        app = Path("Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+        return next((str(root / app) for root in (Path("/"), Path.home()) if (root / app).is_file()), None)
     if os.name != "nt":
         return shutil.which("google-chrome") or shutil.which("chromium")
     for var in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
@@ -170,7 +177,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path == "/api/overview":
                 return self._json({**data.overview(conn), "chrome": chrome_ready(),
-                                   "windows": os.name == "nt"})
+                                   "background": os.environ.get(BACKGROUND_ENV) == "1"})
             if path == "/api/jobs":
                 return self._json(data.jobs(conn, q.get("status", ""), q.get("portal", ""),
                                             q.get("q", ""), _int(q.get("page"))))
@@ -249,6 +256,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/stop": self._stop,
             "/api/chrome": lambda: self._json({"message": open_chrome()}),
             "/api/export": self._export,
+            "/api/quit": self._quit,
         }.get(url.path)
         if handler is None:
             raise ApiError(404, "Tidak ditemukan")
@@ -325,6 +333,11 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(409, "Tidak ada proses yang berjalan")
         self._json({"message": "Menghentikan proses di titik yang aman"})
 
+    def _quit(self) -> None:
+        self._json({"message": "AutoApply ditutup"})
+        # serve_forever berhenti, lalu main() menunggu lamaran yang sedang diisi tercatat dulu
+        threading.Thread(target=self.server.shutdown, daemon=True).start()
+
     def _export(self) -> None:
         try:
             export_tracker.main()
@@ -349,6 +362,11 @@ def _already_running(url: str) -> bool:
         return False
 
 
+def running_url() -> str | None:
+    """Alamat dashboard yang sedang berjalan di laptop ini, kalau ada."""
+    return next((u for u in (f"http://127.0.0.1:{p}" for p in PORTS) if _already_running(u)), None)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Dashboard lokal AutoApply")
     ap.add_argument("--port", type=int, help=f"default {DEFAULT_PORT}, atau port berikutnya yang kosong")
@@ -356,7 +374,7 @@ def main() -> int:
     args = ap.parse_args()
 
     server, error = None, None
-    for port in [args.port] if args.port else range(DEFAULT_PORT, DEFAULT_PORT + 10):
+    for port in [args.port] if args.port else PORTS:
         url = f"http://127.0.0.1:{port}"
         try:
             server = Server(port)

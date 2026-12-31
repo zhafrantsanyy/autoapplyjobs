@@ -1,0 +1,12 @@
+CARA MEMASANG AUTOAPPLY DI MAC
+
+1. Seret ikon AutoApply ke folder Applications.
+2. Buka AutoApply dari Applications. Mac akan menolak membukanya karena aplikasi ini
+   belum terdaftar di Apple. Klik Done (jangan Move to Trash).
+3. Buka System Settings > Privacy & Security, gulir ke bawah, lalu klik Open Anyway
+   di sebelah tulisan AutoApply. Masukkan password Mac kalau diminta.
+   Langkah 2 dan 3 hanya perlu sekali.
+4. AutoApply terbuka di browser. Ikuti daftar "Siapkan dulu".
+
+Butuh Google Chrome. Untuk menutup AutoApply, klik "Tutup AutoApply" di kiri bawah
+dashboard. Untuk membukanya lagi, klik ikon AutoApply.

@@ -8,9 +8,9 @@ CV kamu, membuat surat lamaran, lalu melamar otomatis.
 Semua jalan di **laptop kamu sendiri** (Windows). Tidak butuh VPS, tidak butuh
 server, tidak butuh langganan apa pun.
 
-**Cara termudah: pasang aplikasinya.** Buka `AutoApply-Setup.exe`, lalu ikuti
-langkah di layar. Tidak perlu memasang Python; yang dibutuhkan hanya Google Chrome.
-Lihat [Aplikasi Windows](#aplikasi-windows).
+**Cara termudah: pasang aplikasinya.** Buka `AutoApply-Setup.exe` (Windows) atau
+file `.dmg` (Mac), lalu ikuti langkahnya. Tidak perlu memasang Python; yang dibutuhkan hanya Google Chrome.
+Lihat [Aplikasi Windows](#aplikasi-windows) atau [Aplikasi Mac](#aplikasi-mac).
 
 **Dari kode sumber:** jalankan `setup.bat` sekali, lalu
 double-click **`dashboard.bat`**. Semua langkah di bawah (isi profil, unggah CV,
@@ -64,12 +64,27 @@ Kalau port 8765 terpakai aplikasi lain, dashboard otomatis memakai port berikutn
 Isian, CV, dan riwayat lamaran tersimpan di `%LOCALAPPDATA%\AutoApply`, terpisah dari
 programnya, jadi aman saat memasang versi baru atau uninstall.
 
-**Membagikan ke teman:** kirim file `AutoApply-Setup.exe` saja. Jangan mengirim folder
+**Membagikan ke teman:** kirim file `AutoApply-Setup.exe` atau `.dmg` saja. Jangan mengirim folder
 AutoApply yang sudah kamu pakai, karena isinya data pribadimu.
 
-**Membuat installer baru:** GitHub Actions ("Aplikasi Windows") membangun dan mengujinya di
-setiap pull request; hasilnya ada di bagian Artifacts. Untuk rilis, push tag seperti
+**Membuat installer baru:** GitHub Actions ("Aplikasi Windows dan Mac") membangun dan menguji
+versi Windows di setiap pull request, dan versi Mac lewat tombol **Run workflow**; hasilnya ada
+di bagian Artifacts. Untuk rilis, push tag seperti
 `v1.0.0` dan installer muncul di halaman Releases.
+
+### Aplikasi Mac
+
+Pakai `AutoApply-Mac-AppleSilicon.dmg` untuk Mac dengan chip M1 ke atas, atau
+`AutoApply-Mac-Intel.dmg` untuk Mac Intel (cek di menu Apple > About This Mac).
+
+1. Buka file `.dmg`, lalu seret AutoApply ke **Applications**.
+2. Buka AutoApply. Mac menolaknya karena belum terdaftar di Apple; klik **Done**.
+3. Buka **System Settings > Privacy & Security**, gulir ke bawah, klik **Open Anyway**.
+   Cukup sekali.
+4. Ikuti daftar **Siapkan dulu** di browser.
+
+Tidak ada jendela hitam di Mac. Tutup lewat tombol **Tutup AutoApply** di dashboard, dan
+klik ikonnya untuk membuka lagi. Data tersimpan di `~/Library/Application Support/AutoApply`.
 
 ---
 

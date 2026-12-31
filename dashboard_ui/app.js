@@ -29,7 +29,7 @@ async function api(path, body, raw) {
     body: raw ? body : JSON.stringify(body),
   };
   let res;
-  try { res = await fetch(path, opt); } catch { throw new Error("Dashboard tidak merespons. Pastikan jendela hitam AutoApply masih terbuka."); }
+  try { res = await fetch(path, opt); } catch { throw new Error("Dashboard tidak merespons. Buka lagi aplikasi AutoApply."); }
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error(err.error || `Gagal (${res.status})`);
@@ -109,6 +109,7 @@ const stopRun = act(async () => { toast((await api("/api/stop", {})).message); a
 let runTimer;
 async function pollRun() {
   clearTimeout(runTimer);
+  if (closed) return;
   try {
     const was = run.state.running, startedWas = run.state.started;
     const r = await api("/api/run?since=" + run.last);
@@ -120,7 +121,7 @@ async function pollRun() {
     drawRun(r.log.lines, r.state.started !== startedWas);
     if (was && !r.state.running) finished();
   } catch { /* server ditutup: status Chrome/overview yang memberi tahu */ }
-  runTimer = setTimeout(pollRun, run.state.running ? 1500 : 6000);
+  if (!closed) runTimer = setTimeout(pollRun, run.state.running ? 1500 : 6000);
 }
 async function finished() {
   const res = run.state.result;
@@ -173,7 +174,17 @@ function drawNav() {
   if (!overview) return;
   $("chrome-status").replaceChildren(
     h("span", { class: "chip " + (overview.chrome ? "good" : "critical") }, overview.chrome ? "Chrome bot terhubung" : "Chrome bot tertutup"),
-    ...(overview.chrome ? [] : [chromeBtn("sm")]));
+    ...(overview.chrome ? [] : [chromeBtn("sm")]),
+    ...(overview.background ? [h("button", { class: "sm", onclick: act(quitApp) }, "Tutup AutoApply")] : []));
+}
+let closed = false;
+async function quitApp() {
+  if (!(await confirmBox("Tutup AutoApply?", run.state.running
+    ? "Proses yang berjalan dihentikan di titik yang aman. Lamaran yang sedang diisi diselesaikan dulu."
+    : "Bot berhenti sampai kamu membuka AutoApply lagi.", "Tutup AutoApply"))) return;
+  await api("/api/quit", {});
+  closed = true;
+  document.body.replaceChildren(h("main", {}, h("h1", {}, "AutoApply ditutup"), h("p", {}, "Tab ini boleh ditutup. Untuk memakainya lagi, buka aplikasi AutoApply.")));
 }
 const chromeBtn = (cls) => h("button", { class: cls, onclick: act(async () => {
   toast((await api("/api/chrome", {})).message);
@@ -557,7 +568,7 @@ async function pengaturan(sub) {
 // ------------------------------------------------------------ mulai
 const PAGES = { ringkasan, lowongan, lamaran, pertanyaan, pengaturan };
 addEventListener("hashchange", () => { $("tip").hidden = true; render().then(() => main.focus({ preventScroll: true })); scrollTo(0, 0); });
-setInterval(() => loadOverview().catch(() => {
+setInterval(() => closed || loadOverview().catch(() => {
   $("chrome-status").replaceChildren(h("span", { class: "chip critical" }, "Dashboard terputus"));
 }), 10000);
 render().then(pollRun);
