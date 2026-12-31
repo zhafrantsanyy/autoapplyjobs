@@ -1,0 +1,343 @@
+#!/usr/bin/env python3
+"""Query & aksi data untuk dashboard (tanpa HTTP, mudah dites)."""
+from __future__ import annotations
+
+import json
+import os
+import re
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import core
+import dash_settings as settings
+import followup
+import jobstreet_apply as jsa
+import manual_list
+import tracker
+from dash_runner import MIN_SCORE
+
+CV_SUFFIXES = (".pdf", ".docx", ".txt", ".md")
+# hasil yang masih menunggu tindakan pengguna
+ACTION_RESULTS = ("queued", "needs_review", "submit_unconfirmed", "external_site")
+REQUEUE_RESULTS = ("needs_review", *core.RETRYABLE_RESULTS)
+PAGE_SIZE = 50
+
+# hasil terakhir per lowongan (draft surat bukan lamaran)
+_LATEST = (
+    "SELECT a.id, a.portal, a.job_id, a.applied_at, a.cv_path, a.result, a.evidence,"
+    " j.title, j.company, j.location, j.score, j.status AS job_status, j.url AS job_url"
+    " FROM applications a"
+    " JOIN (SELECT MAX(id) AS id FROM applications WHERE result != 'draft'"
+    "       GROUP BY portal, job_id) last ON last.id = a.id"
+    " LEFT JOIN jobs j ON j.portal = a.portal AND j.job_id = a.job_id"
+)
+
+
+class ActionError(ValueError):
+    """Aksi ditolak; pesannya aman ditampilkan ke pengguna."""
+
+
+def _safe_job_url(row) -> str:
+    return tracker.safe_url(manual_list.job_url(row))
+
+
+def evidence_path(value: str | None) -> Path | None:
+    """Path screenshot bukti, hanya kalau benar-benar PNG di dalam folder out/."""
+    if not value or not str(value).lower().endswith(".png"):
+        return None
+    try:
+        p = Path(value).resolve()
+        if p.is_relative_to(core.OUT.resolve()) and p.is_file():
+            return p
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _application(row) -> dict:
+    return {
+        "id": row["id"], "portal": row["portal"], "job_id": row["job_id"],
+        "title": row["title"] or "(tanpa judul)", "company": row["company"] or "",
+        "location": row["location"] or "", "score": row["score"], "cv": row["cv_path"] or "",
+        "time": tracker.wkt(row["applied_at"]), "result": row["result"],
+        "label": tracker.TAMPIL.get(row["result"], row["result"]),
+        "url": _safe_job_url(row), "shot": evidence_path(row["evidence"]) is not None,
+        "can_requeue": row["portal"] == "jobstreet" and row["result"] in REQUEUE_RESULTS,
+    }
+
+
+# ------------------------------------------------------------------ setup
+def problems() -> list[str]:
+    """Masalah konfigurasi yang membuat bot menolak melamar."""
+    try:
+        details = core.validate_setup_details(core.load_profile(), core.load_screen(), core.load_config())
+    except Exception as exc:  # noqa: BLE001
+        return [f"File konfigurasi tidak bisa dibaca: {str(exc)[:200]}"]
+    if os.environ.get("AUTOAPPLY_ALLOW_PLACEHOLDERS") == "1":
+        details = [(k, m) for k, m in details if k != "placeholder"]
+    return list(dict.fromkeys(m for _k, m in details))
+
+
+def cv_files(conn) -> list[dict]:
+    indexed = {r["cv_key"]: r for r in conn.execute("SELECT cv_key, label, skills, chars FROM cvs")}
+    names = sorted(p.name for p in core.CV_DIR.iterdir()
+                   if p.suffix.lower() in CV_SUFFIXES and p.name != "README.txt") if core.CV_DIR.exists() else []
+    out = []
+    for name in names:
+        r = indexed.get(name)
+        try:
+            skills = json.loads(r["skills"] or "[]") if r else []
+        except ValueError:
+            skills = []
+        out.append({"name": name, "indexed": r is not None, "label": (r["label"] or "") if r else "",
+                    "skills": skills})
+    return out
+
+
+def save_cv(name: str, data: bytes, overwrite: bool = False) -> str:
+    name = re.split(r"[\\/]", name or "")[-1].strip()
+    if not name or name.startswith(".") or re.search(r'[<>:"|?*\x00-\x1f]', name) or len(name) > 150:
+        raise ActionError("Nama file tidak valid")
+    if Path(name).suffix.lower() not in CV_SUFFIXES or name.lower() == "readme.txt":
+        raise ActionError("Format CV harus PDF, DOCX, TXT, atau MD")
+    if not data:
+        raise ActionError("File kosong")
+    core.CV_DIR.mkdir(parents=True, exist_ok=True)
+    path = core.CV_DIR / name
+    if path.exists() and not overwrite:
+        raise ActionError(f"{name} sudah ada")
+    tmp = path.with_name(f".{name}.tmp")
+    tmp.write_bytes(data)
+    core.harden_file(tmp)
+    os.replace(tmp, path)
+    return name
+
+
+# ------------------------------------------------------------------ ringkasan
+def daily_submitted(conn, days: int = 14, now: datetime | None = None) -> list[dict]:
+    today = (now or datetime.now(timezone.utc)).astimezone(tracker.WIB).date()
+    counts = {(today - timedelta(days=i)).isoformat(): 0 for i in range(days - 1, -1, -1)}
+    for (applied,) in conn.execute("SELECT applied_at FROM applications WHERE result='submitted'"):
+        day = tracker.wkt(applied)[:10]
+        if day in counts:
+            counts[day] += 1
+    return [{"day": d, "n": n} for d, n in counts.items()]
+
+
+def overview(conn) -> dict:
+    try:
+        cfg = core.load_config()
+    except Exception:  # noqa: BLE001  # YAML rusak dilaporkan lewat problems()
+        cfg = {}
+    one = lambda sql, *a: conn.execute(sql, a).fetchone()[0]  # noqa: E731
+    ready = one(
+        "SELECT COUNT(*) FROM jobs j WHERE portal='jobstreet' AND status='scored' AND cv_id IS NOT NULL"
+        " AND score >= ? AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.portal=j.portal"
+        " AND a.job_id=j.job_id AND a.result != 'draft')", MIN_SCORE)
+    cap, used = core.daily_cap(cfg), core.submitted_last_24h(conn)
+    cvs = cv_files(conn)
+    return {
+        "problems": problems(),
+        "cv_total": len(cvs), "cv_indexed": sum(c["indexed"] for c in cvs),
+        "quota": {"cap": cap, "used": used, "remaining": max(0, cap - used)},
+        "jobs_total": one("SELECT COUNT(*) FROM jobs"),
+        "jobs_matched": one("SELECT COUNT(*) FROM jobs WHERE status IN ('scored','applied')"
+                            " AND cv_id IS NOT NULL AND score >= ?", MIN_SCORE),
+        "ready": ready,
+        "submitted": one("SELECT COUNT(*) FROM (SELECT DISTINCT portal, job_id FROM applications"
+                         " WHERE result='submitted')"),
+        "actions": len(actions(conn)),
+        "questions": len(open_questions()),
+        "daily": daily_submitted(conn),
+        "min_score": MIN_SCORE,
+    }
+
+
+# ------------------------------------------------------------------ lowongan
+def jobs(conn, status: str = "", portal: str = "", q: str = "", page: int = 0) -> dict:
+    where, args = ["1=1"], []
+    if status:
+        where.append("status = ?")
+        args.append(status)
+    else:
+        where.append("COALESCE(status,'') != 'archived'")
+    if portal:
+        where.append("portal = ?")
+        args.append(portal)
+    if q.strip():
+        like = "%" + re.sub(r"([\\%_])", r"\\\1", q.strip()) + "%"
+        where.append("(title LIKE ? ESCAPE '\\' OR company LIKE ? ESCAPE '\\')")
+        args += [like, like]
+    cond = " AND ".join(where)
+    total = conn.execute(f"SELECT COUNT(*) FROM jobs WHERE {cond}", args).fetchone()[0]
+    rows = conn.execute(
+        "SELECT portal, job_id, title, company, location, salary, score, status, last_seen,"
+        " url AS job_url FROM jobs"
+        f" WHERE {cond} ORDER BY COALESCE(score, -1) DESC, last_seen DESC LIMIT ? OFFSET ?",
+        (*args, PAGE_SIZE, max(0, page) * PAGE_SIZE)).fetchall()
+    return {
+        "total": total, "page": max(0, page), "page_size": PAGE_SIZE,
+        "portals": [r[0] for r in conn.execute("SELECT DISTINCT portal FROM jobs ORDER BY portal")],
+        "rows": [{**{k: r[k] for k in ("portal", "job_id", "title", "company", "location",
+                                       "salary", "score", "status")},
+                  "url": _safe_job_url(r), "seen": tracker.wkt(r["last_seen"])[:10]} for r in rows],
+    }
+
+
+def _letter_path(portal: str, job_id: str) -> Path:
+    safe_id = re.sub(r"[^\w.-]+", "_", str(job_id))      # sama dengan coverletter.py
+    return core.COVERLETTER_DIR / f"{portal}-{safe_id}.md"
+
+
+def job_detail(conn, portal: str, job_id: str) -> dict | None:
+    r = conn.execute("SELECT *, url AS job_url FROM jobs WHERE portal=? AND job_id=?",
+                     (portal, job_id)).fetchone()
+    if r is None:
+        return None
+    letter = _letter_path(portal, job_id)
+    history = conn.execute("SELECT * FROM applications WHERE portal=? AND job_id=? ORDER BY id DESC",
+                           (portal, job_id)).fetchall()
+    return {
+        **{k: r[k] for k in ("portal", "job_id", "title", "company", "location", "salary", "score",
+                             "status", "reason")},
+        "cv": r["cv_id"] or "", "url": _safe_job_url(r),
+        "description": r["description"] or r["snippet"] or "",
+        "letter": letter.read_text(encoding="utf-8").split("---", 1)[-1].strip() if letter.exists() else "",
+        "history": [{"id": h["id"], "time": tracker.wkt(h["applied_at"]),
+                     "label": "Surat dibuat" if h["result"] == "draft"
+                     else tracker.TAMPIL.get(h["result"], h["result"]),
+                     "shot": evidence_path(h["evidence"]) is not None} for h in history],
+    }
+
+
+# ------------------------------------------------------------------ lamaran
+def actions(conn) -> list[dict]:
+    """Semua yang menunggu tindakan pengguna, yang paling mendesak dulu."""
+    marks = ",".join("?" for _ in ACTION_RESULTS)
+    rows = conn.execute(
+        f"{_LATEST} WHERE a.result IN ({marks}) AND COALESCE(j.status,'') NOT IN ('archived','applied')",
+        ACTION_RESULTS).fetchall()
+    out = sorted((_application(r) for r in rows),
+                 key=lambda a: (ACTION_RESULTS.index(a["result"]), -(a["score"] or 0)))
+    seen = {(a["portal"], a["job_id"]) for a in out}
+    for r in manual_list.pick_manual(conn, limit=30):
+        if (r["portal"], r["job_id"]) in seen:
+            continue
+        out.append({"id": None, "portal": r["portal"], "job_id": r["job_id"], "title": r["title"] or "",
+                    "company": r["company"] or "", "location": r["location"] or "", "score": r["score"],
+                    "cv": r["cv_id"] or "", "time": "", "result": "external_site",
+                    "label": tracker.TAMPIL["external_site"], "url": _safe_job_url(r), "shot": False,
+                    "can_requeue": False})
+    return out
+
+
+def applications(conn, kind: str = "") -> list[dict]:
+    if kind == "submitted":
+        where, args = "a.result = 'submitted'", []
+    elif kind == "failed":
+        where = "a.result IN (%s)" % ",".join("?" for _ in core.RETRYABLE_RESULTS)
+        args = list(core.RETRYABLE_RESULTS)
+    else:
+        where, args = "1=1", []
+    rows = conn.execute(f"{_LATEST} WHERE {where} ORDER BY a.applied_at DESC, a.id DESC LIMIT 500", args)
+    return [_application(r) for r in rows.fetchall()]
+
+
+def followups(conn, days: int = 7) -> list[dict]:
+    profile = core.load_profile()
+    lang = str(profile.get("cover_letter_language") or "id")
+    rows = conn.execute(
+        "SELECT a.portal, a.job_id, a.applied_at, j.title, j.company, j.url"
+        " FROM applications a LEFT JOIN jobs j ON j.portal=a.portal AND j.job_id=a.job_id"
+        " WHERE a.result='submitted'").fetchall()
+    out = []
+    for r in followup.due_followups(rows, days=days)[:50]:
+        text = followup.template(r, lang)
+        name, phone, email = (str(profile.get(k) or "") for k in ("nama", "telepon", "email"))
+        if name and not core.is_placeholder(name):
+            text = re.sub(r"\[(?:Nama Anda|Your name)\]", lambda _m: name, text)
+            text = re.sub(r"\[(?:Telepon|Phone) / Email\]", lambda _m: f"{phone} / {email}", text)
+        out.append({"portal": r["portal"], "job_id": r["job_id"], "title": r["title"] or "",
+                    "company": r["company"] or "", "days": r["days_since_applied"], "text": text})
+    return out
+
+
+def job_action(conn, portal: str, job_id: str, action: str) -> str:
+    """Ubah status satu lowongan atas perintah pengguna. Return pesan hasil."""
+    row = conn.execute("SELECT * FROM jobs WHERE portal=? AND job_id=?", (portal, job_id)).fetchone()
+    if row is None:
+        raise ActionError("Lowongan tidak ditemukan")
+
+    def set_status(value: str) -> None:
+        conn.execute("UPDATE jobs SET status=? WHERE portal=? AND job_id=?", (value, portal, job_id))
+
+    if action == "archive":
+        if row["status"] == "applied":
+            raise ActionError("Lowongan ini sudah dilamar")
+        set_status("archived")
+        msg = "Lowongan dilewati"
+    elif action == "restore":
+        if row["status"] != "archived":
+            raise ActionError("Lowongan ini tidak sedang dilewati")
+        set_status("new")      # dinilai ulang supaya filter tetap berlaku
+        msg = "Dikembalikan. Lowongan dinilai ulang di proses berikutnya"
+    elif action == "applied":
+        if core.has_submitted(conn, portal, job_id):
+            raise ActionError("Lowongan ini sudah tercatat terkirim")
+        core.clear_results(conn, portal, job_id, ACTION_RESULTS)
+        letter = _letter_path(portal, job_id)
+        core.record_application(conn, portal, job_id, row["cv_id"] or "",
+                                str(letter) if letter.exists() else "", "submitted", "manual")
+        set_status("applied")
+        msg = "Dicatat sebagai lamaran terkirim"
+    elif action == "requeue":
+        if portal != "jobstreet" or core.processed_result(conn, portal, job_id) not in REQUEUE_RESULTS:
+            raise ActionError("Lowongan ini tidak bisa diantrekan lagi")
+        core.clear_results(conn, portal, job_id, REQUEUE_RESULTS)
+        msg = "Masuk antrean lagi. Akan dicoba di proses lamar berikutnya"
+    else:
+        raise ActionError("Aksi tidak dikenal")
+    conn.commit()
+    return msg
+
+
+def is_queued(conn, job_id: str) -> bool:
+    return core.processed_result(conn, "linkedin", job_id) == "queued"
+
+
+# ------------------------------------------------------------------ pertanyaan
+def open_questions() -> list[dict]:
+    """Pertanyaan screening yang catatan terakhirnya belum terjawab & belum punya aturan."""
+    path = core.OUT / "questions.jsonl"
+    if not path.exists():
+        return []
+    latest: dict[str, dict] = {}
+    for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        q = str(rec.get("q") or "").strip() if isinstance(rec, dict) else ""
+        if not q:
+            continue
+        prev = latest.pop(q, None)
+        bad = rec.get("status") in ("unresolved", "blocked", "error")
+        latest[q] = {**rec, "q": q, "n": (prev["n"] if prev else 0) + (1 if bad else 0)}
+    try:
+        screen = core.load_screen()
+    except Exception:  # noqa: BLE001
+        screen = {}
+    out = []
+    for q, rec in latest.items():
+        if rec.get("status") not in ("unresolved", "blocked", "error"):
+            continue
+        blocked = jsa.is_blocked(q, screen)
+        tried = str(rec.get("answer") or "")
+        now = "" if blocked else str(jsa.match_rule(q, screen) or "")
+        # sudah ada aturan baru sejak pertanyaan ini macet → tidak perlu tindakan lagi
+        if now and now != tried:
+            continue
+        out.append({"q": q, "n": rec["n"], "blocked": blocked, "tried": tried,
+                    "time": tracker.wkt(rec.get("ts")), "pattern": settings.suggest_pattern(q)})
+    out.sort(key=lambda r: (r["blocked"], -r["n"]))
+    return out

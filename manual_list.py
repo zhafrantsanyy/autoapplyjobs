@@ -29,14 +29,20 @@ def is_real_company(name: str | None) -> bool:
     return not any(a in n for a in AGGREGATORS)
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--min-score", type=float, default=58)
-    ap.add_argument("--limit", type=int, default=12)
-    args = ap.parse_args()
+def job_url(r) -> str:
+    """Link lowongan; kalau kosong di DB, dibentuk dari portal + job_id."""
+    url = r["job_url"] or ""
+    if url:
+        return url
+    if r["portal"] == "jobstreet":
+        return f"https://id.jobstreet.com/job/{r['job_id']}"
+    if r["portal"] == "linkedin":
+        return f"https://www.linkedin.com/jobs/view/{r['job_id']}/"
+    return f"https://dealls.com/loker/{r['job_id']}"
 
-    conn = core.connect()
 
+def pick_manual(conn, min_score: float = 58, limit: int = 12) -> list:
+    """Lowongan skor tinggi yang tidak bisa dilamar bot (dipakai CLI & dashboard)."""
     # kandidat: skor tinggi + CV match, tapi lamarannya manual
     rows = conn.execute(
         """
@@ -66,7 +72,7 @@ def main() -> int:
           )
         ORDER BY j.score DESC
         """,
-        (args.min_score,),
+        (min_score,),
     ).fetchall()
 
     picked = []
@@ -79,24 +85,26 @@ def main() -> int:
                for w in ("mandarin", "cantonese", "japanese", "korean")):
             continue
         picked.append(r)
-        if len(picked) >= args.limit:
+        if len(picked) >= limit:
             break
-        if len(picked) >= args.limit:
-            break
+    return picked
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--min-score", type=float, default=58)
+    ap.add_argument("--limit", type=int, default=12)
+    args = ap.parse_args()
+
+    conn = core.connect()
+    picked = pick_manual(conn, args.min_score, args.limit)
 
     if not picked:
         return 0  # diam = tidak ada yang perlu dilaporkan
 
     print("Lowongan bagus yang perlu dilamar MANUAL (lamaran dialihkan ke situs employer):")
     for r in picked:
-        url = r["job_url"] or ""
-        if not url:
-            if r["portal"] == "jobstreet":
-                url = f"https://id.jobstreet.com/job/{r['job_id']}"
-            elif r["portal"] == "linkedin":
-                url = f"https://www.linkedin.com/jobs/view/{r['job_id']}/"
-            else:
-                url = f"https://dealls.com/loker/{r['job_id']}"
+        url = job_url(r)
         print(f"  [{r['score']:.0f}] {(r['title'] or '')[:56]} — {(r['company'] or '')[:30]} "
               f"({r['location'] or '-'})")
         print(f"        CV: {r['cv_id']} | {url}")

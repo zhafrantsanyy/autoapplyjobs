@@ -60,7 +60,10 @@ if not exist out\briefs mkdir out\briefs
 
 echo.
 echo ============================================================
-echo  SELESAI. Langkah berikutnya:
+echo  SELESAI. Cara termudah: double-click dashboard.bat
+echo  lalu ikuti daftar "Siapkan dulu" di browser.
+echo.
+echo  Atau tanpa dashboard:
 echo   1. Edit profile.yaml   (nama, email, skill, posisi yang dicari)
 echo   2. Edit screening.yaml (gaji, universitas, perusahaan sekarang)
 echo   3. Taruh file PDF CV kamu di folder cv\

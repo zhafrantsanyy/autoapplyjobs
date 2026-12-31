@@ -8,6 +8,42 @@ CV kamu, membuat surat lamaran, lalu melamar otomatis.
 Semua jalan di **laptop kamu sendiri** (Windows). Tidak butuh VPS, tidak butuh
 server, tidak butuh langganan apa pun.
 
+**Cara termudah: pakai dashboard.** Jalankan `setup.bat` sekali, lalu
+double-click **`dashboard.bat`**. Semua langkah di bawah (isi profil, unggah CV,
+buka Chrome, jalankan bot, pantau lamaran) bisa dilakukan dari browser.
+Lihat [bagian 0](#0-dashboard).
+
+---
+
+## 0. Dashboard
+
+Double-click **`dashboard.bat`**, browser terbuka ke `http://127.0.0.1:8765`.
+Biarkan jendela hitamnya terbuka selama dipakai.
+
+| Menu | Isinya |
+|---|---|
+| Ringkasan | Daftar persiapan, kuota 24 jam, tombol jalankan/hentikan bot, log langsung, grafik 14 hari |
+| Lamaran | Yang perlu tindakanmu (kirim LinkedIn, tinjau, lamar manual), terkirim, follow up, gagal, unduh Excel |
+| Lowongan | Semua lowongan dengan skor, pencarian, detail, surat lamaran, dan tombol Lewati |
+| Pertanyaan | Pertanyaan screening yang membuat bot berhenti. Jawab di sini, aturannya masuk ke `screening.yaml` |
+| Pengaturan | Isi `profile.yaml`, `screening.yaml`, `config.yaml`, dan unggah CV lewat formulir |
+
+Yang perlu diketahui:
+
+- **Cari dan lamar** menjalankan langkah yang sama dengan `jalan.bat`.
+  **Cari saja** berhenti sebelum melamar. **Uji coba** mengisi satu formulir
+  JobStreet tanpa mengirim.
+- Lamaran LinkedIn tetap hanya terkirim kalau kamu klik **Kirim lamaran** per lowongan.
+- **Hentikan** menunggu lamaran yang sedang diisi selesai dan tercatat dulu.
+  Menutup paksa jendela hitamnya bisa membuat lamaran terkirim tapi tidak tercatat.
+- Lowongan JobStreet yang tertahan pertanyaan tidak dicoba ulang otomatis. Setelah
+  menjawab pertanyaannya, klik **Antrekan lagi** di menu Lamaran.
+- Dashboard hanya bisa dibuka dari laptop ini dan tidak punya opsi untuk dibuka ke jaringan.
+- File YAML tetap bisa diedit manual. Sebelum menyimpan, dashboard membuat cadangan
+  `*.bak-dash-*` (10 terbaru).
+
+Port 8765 terpakai? Jalankan `.venv\Scripts\python.exe dashboard.py --port 8766`.
+
 ---
 
 ## 1. Yang kamu butuhkan
@@ -37,6 +73,8 @@ Isi folder:
 ```
 autoapply/
 ├─ setup.bat            ← install kebutuhan (sekali saja)
+├─ dashboard.bat        ← buka dashboard di browser
+├─ dashboard.py, dash_*.py, dashboard_ui/ ← kode dashboard
 ├─ start-chrome.bat     ← buka Chrome untuk bot
 ├─ jalan.bat            ← jalankan seluruh pipeline
 ├─ preflight.py         ← cek konfigurasi sebelum melamar
@@ -502,7 +540,7 @@ Catatan:
 
 ```powershell
 .venv\Scripts\python.exe -m pip install -r requirements-dev.txt
-.venv\Scripts\python.exe -m pytest -q      # 107 tes, tanpa network/browser
+.venv\Scripts\python.exe -m pytest -q      # 149 tes, tanpa network/browser
 .venv\Scripts\python.exe -m ruff check .   # lint
 ```
 
