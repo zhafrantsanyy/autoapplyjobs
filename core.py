@@ -462,6 +462,58 @@ def remaining_quota(conn: sqlite3.Connection, cfg: dict, portal: str | None = No
     return max(0, daily_cap(cfg) - submitted_last_24h(conn, portal))
 
 
+# ------------------------------------------------------------------ tab Chrome
+def open_tab(browser):
+    """Tab baru di latar belakang Chrome bot.
+
+    new_page() membuka tab di depan: jendela yang sudah di-minimize muncul lagi dan
+    merebut fokus di setiap lowongan. Kalau cara ini tidak didukung, pakai new_page().
+    """
+    ctx = browser.contexts[0]
+    try:
+        cdp = browser.new_browser_cdp_session()
+        try:
+            with ctx.expect_page(timeout=10000) as opened:
+                cdp.send("Target.createTarget", {"url": "about:blank", "background": True})
+            return opened.value
+        finally:
+            cdp.detach()
+    except Exception:  # noqa: BLE001
+        return ctx.new_page()
+
+
+def show_tab(page) -> None:
+    """Munculkan tab ke depan; hanya saat pengguna harus bertindak (login/captcha)."""
+    try:
+        page.bring_to_front()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def capture(page, path) -> None:
+    """Screenshot yang juga jalan di tab latar belakang / jendela yang di-minimize.
+
+    Chrome tidak menggambar tab seperti itu, jadi screenshot biasa sering menunggu
+    sampai timeout. Selama screencast aktif, Chrome tetap menggambar.
+    """
+    cdp = None
+    try:
+        cdp = page.context.new_cdp_session(page)
+        cdp.send("Page.startScreencast", {"format": "jpeg", "quality": 1})
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        # timeout pendek: screenshot hanya bukti, jangan sampai menggagalkan lamaran
+        page.screenshot(path=str(path), timeout=8000, animations="disabled")
+    finally:
+        if cdp is not None:
+            try:
+                cdp.send("Page.stopScreencast")
+                cdp.detach()
+            except Exception:  # noqa: BLE001
+                pass
+
+
 # ------------------------------------------------------------------ path util
 def ensure_out_dirs() -> None:
     for p in (DATA_DIR, OUT, COVERLETTER_DIR, BRIEF_DIR, CV_DIR):

@@ -173,8 +173,7 @@ def shot(page, name: str) -> str:
     core.OUT.mkdir(exist_ok=True)
     p = OUT / f"{name}.png"
     try:
-        # timeout pendek: screenshot hanya bukti, jangan sampai menggagalkan lamaran
-        page.screenshot(path=str(p), timeout=8000, animations="disabled")
+        core.capture(page, p)
     except Exception as exc:  # noqa: BLE001
         print(f"   (screenshot dilewati: {str(exc)[:60]})", flush=True)
         return ""
@@ -816,12 +815,14 @@ def main() -> int:
         if not browser.contexts:
             log("Chrome tidak punya context/tab — buka Chrome bot dulu")
             return 1
-        page = browser.contexts[0].new_page()
+        page = core.open_tab(browser)
         try:
             info = run_flow(page, job_id, row, letter, screen, submit=bool(args.submit))
         except Exception as exc:  # noqa: BLE001
             info = {"result": "error", "error": str(exc)[:150]}
-        if info.get("result") not in SESSION_RESULTS:   # login/captcha: biarkan tab terbuka
+        if info.get("result") in SESSION_RESULTS:   # login/captcha: biarkan tab terbuka
+            core.show_tab(page)
+        else:
             try:
                 page.close()
             except Exception:  # noqa: BLE001

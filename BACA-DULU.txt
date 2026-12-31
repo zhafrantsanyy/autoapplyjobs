@@ -17,7 +17,7 @@ BACA DULU — ringkasan 9 langkah (tanpa dashboard)
 Detail lengkap + cara atasi masalah ada di README.md (buka dengan Notepad).
 
 Penting:
-- Jendela Chrome dari start-chrome.bat harus tetap terbuka selama bot jalan.
+- Jendela Chrome dari start-chrome.bat harus tetap terbuka selama bot jalan (boleh di-minimize).
 - Bot MENOLAK melamar selama masih ada placeholder (GANTI:, NAMA UNIVERSITASMU,
   emailkamu@gmail.com, dll). quickstart.py membantu mengisinya + backup otomatis.
 - positive_fallback default false: pertanyaan yang tidak dikenal = STOP

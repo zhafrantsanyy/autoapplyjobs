@@ -78,9 +78,8 @@ def main() -> int:
             print("Chrome tidak punya context/tab — buka Chrome bot dulu",
                   file=sys.stderr)
             return 1
-        ctx = browser.contexts[0]
         for job_id, url, title in rows:
-            page = ctx.new_page()
+            page = core.open_tab(browser)
             try:
                 page.goto(url, wait_until="domcontentloaded", timeout=60000)
                 page.wait_for_timeout(2500)

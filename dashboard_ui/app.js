@@ -225,7 +225,7 @@ function setupCard() {
       h("a", { class: "btn sm", href: "#pengaturan/profil" }, o.problems.length ? "Isi sekarang" : "Ubah")],
     [o.cv_indexed > 0, "Unggah CV", o.cv_indexed ? `${o.cv_indexed} CV siap dipakai` : "Belum ada CV yang terbaca",
       h("a", { class: "btn sm", href: "#pengaturan/cv" }, o.cv_indexed ? "Kelola" : "Unggah")],
-    [o.chrome, "Buka Chrome bot dan login", o.chrome ? "Terhubung. Pastikan sudah login JobStreet dan LinkedIn" : "Biarkan jendelanya terbuka selama bot jalan",
+    [o.chrome, "Buka Chrome bot dan login", o.chrome ? "Terhubung. Pastikan sudah login JobStreet dan LinkedIn" : "Setelah login, jendelanya boleh di-minimize tapi jangan ditutup",
       o.chrome ? h("span") : chromeBtn("sm")],
   ];
   if (steps.every((x) => x[0])) return null;
