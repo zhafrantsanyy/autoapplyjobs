@@ -12,6 +12,7 @@ Pakai:
     .venv/bin/python apply_linkedin.py --queue 3 --min-score 50    # siapkan sampai Review
     .venv/bin/python apply_linkedin.py --list                      # antrean menunggu approve
     .venv/bin/python apply_linkedin.py --approve 4494604893        # kirim
+    .venv/bin/python apply_linkedin.py --approve-many ID1,ID2      # kirim beberapa, dengan jeda
 """
 from __future__ import annotations
 
@@ -737,20 +738,64 @@ def cmd_approve(browser, conn: sqlite3.Connection, job_id: str, cfg: dict | None
             pass
 
 
+def cmd_approve_many(browser, conn: sqlite3.Connection, job_ids: list[str], cfg: dict | None = None,
+                     min_gap: int = 60, max_gap: int = 150) -> int:
+    """Kirim beberapa antrean yang sudah disetujui, satu per satu dengan jeda acak.
+
+    Berhenti kalau kuota habis atau ada hasil yang tidak pasti (mungkin captcha):
+    melanjutkan saat itu berisiko untuk akun. Return 0 hanya bila semuanya terkirim.
+    """
+    if cfg is None:
+        cfg = core.load_config()
+    job_ids = list(dict.fromkeys(job_ids))
+    sent = 0
+    for i, job_id in enumerate(job_ids, 1):
+        if core.remaining_quota(conn, cfg) <= 0:
+            print("kuota harian habis, sisanya tetap di antrean")
+            break
+        if sent:
+            gap = random.randint(min_gap, max(min_gap, max_gap))
+            print(f"   jeda {gap}s…", flush=True)
+            time.sleep(gap)
+        # baris ini harus tercetak sebelum submit: dashboard hanya boleh menghentikan
+        # proses selama baris terakhirnya "jeda"
+        print(f"[{i}/{len(job_ids)}] mengirim {job_id}", flush=True)
+        if core.processed_result(conn, "linkedin", job_id) != "queued":
+            print("   tidak lagi menunggu persetujuan, dilewati")
+            continue
+        cmd_approve(browser, conn, job_id, cfg=cfg)
+        result = core.processed_result(conn, "linkedin", job_id)
+        if result == "submitted":
+            sent += 1
+        elif result != "needs_review":      # needs_review = tab Review hilang, belum ada yang terkirim
+            print(f"STOP: hasil {job_id} tidak pasti ({result}). Cek di Chrome, sisanya tetap di antrean")
+            break
+    print(f"\n{sent}/{len(job_ids)} lamaran terkirim")
+    return 0 if sent == len(job_ids) else 1
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     g = ap.add_mutually_exclusive_group(required=True)
     g.add_argument("--probe", type=int)
     g.add_argument("--queue", type=int)
     g.add_argument("--approve")
+    g.add_argument("--approve-many", help="beberapa JOB_ID dipisah koma")
     g.add_argument("--list", action="store_true")
     ap.add_argument("--min-score", type=float, default=50)
+    ap.add_argument("--min-gap", type=int, default=60, help="jeda minimal --approve-many (detik)")
+    ap.add_argument("--max-gap", type=int, default=150, help="jeda maksimal --approve-many (detik)")
     ap.add_argument("--cdp", default="http://127.0.0.1:9222")
     args = ap.parse_args()
     if args.probe is not None and args.probe < 0:
         ap.error("--probe harus >= 0")
     if args.queue is not None and args.queue < 0:
         ap.error("--queue harus >= 0")
+    many = [j.strip() for j in (args.approve_many or "").split(",") if j.strip()]
+    if args.approve_many is not None and not many:
+        ap.error("--approve-many butuh minimal satu JOB_ID")
+    if args.min_gap < 0:
+        ap.error("--min-gap harus >= 0")
 
     conn = core.connect()
 
@@ -760,7 +805,7 @@ def main() -> int:
     cfg = core.load_config()
     screen = core.load_screen()
     profile = core.load_profile()
-    if (args.queue is not None or args.approve) and not core.preflight_ok(profile, screen, cfg):
+    if (args.queue is not None or args.approve or many) and not core.preflight_ok(profile, screen, cfg):
         return 2
 
     with sync_playwright() as pw:
@@ -772,6 +817,8 @@ def main() -> int:
             return cmd_probe(browser, conn, args.probe, args.min_score)
         if args.approve:
             return cmd_approve(browser, conn, args.approve, cfg=cfg)
+        if many:
+            return cmd_approve_many(browser, conn, many, cfg=cfg, min_gap=args.min_gap, max_gap=args.max_gap)
         if args.queue is not None:
             return cmd_queue(browser, conn, args.queue, args.min_score, screen, cfg=cfg)
     return 1

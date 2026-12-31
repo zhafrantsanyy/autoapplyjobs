@@ -33,7 +33,10 @@ Yang perlu diketahui:
 - **Cari dan lamar** menjalankan langkah yang sama dengan `jalan.bat`.
   **Cari saja** berhenti sebelum melamar. **Uji coba** mengisi satu formulir
   JobStreet tanpa mengirim.
-- Lamaran LinkedIn tetap hanya terkirim kalau kamu klik **Kirim lamaran** per lowongan.
+- Lamaran LinkedIn tetap hanya terkirim atas persetujuanmu: **Kirim lamaran** untuk satu
+  lowongan, atau **Kirim semua** untuk antrean yang sudah kamu cek. Kirim semua memberi
+  jeda 1 sampai 2,5 menit antar lamaran, mengikuti kuota harian, dan berhenti kalau ada
+  hasil yang tidak pasti (misalnya captcha).
 - **Hentikan** menunggu lamaran yang sedang diisi selesai dan tercatat dulu.
   Menutup paksa jendela hitamnya bisa membuat lamaran terkirim tapi tidak tercatat.
 - Lowongan JobStreet yang tertahan pertanyaan tidak dicoba ulang otomatis. Setelah
@@ -322,6 +325,8 @@ LinkedIn **tidak** dikirim otomatis. Bot menyiapkan sampai halaman Review
 .venv\Scripts\python.exe apply_linkedin.py --approve <JOB_ID>
 ```
 
+- `--approve-many ID1,ID2` mengirim beberapa sekaligus dengan jeda acak (`--min-gap`/`--max-gap`,
+  default 60 sampai 150 detik).
 - Tab Chrome untuk lowongan yang siap di-approve (`queued`) dibiarkan terbuka.
 - Lowongan `needs_review` juga meninggalkan tab terbuka supaya bisa dijawab manual;
   setelah aturan ditambah, `--queue` berikutnya otomatis mencoba ulang
@@ -540,7 +545,7 @@ Catatan:
 
 ```powershell
 .venv\Scripts\python.exe -m pip install -r requirements-dev.txt
-.venv\Scripts\python.exe -m pytest -q      # 149 tes, tanpa network/browser
+.venv\Scripts\python.exe -m pytest -q      # 155 tes, tanpa network/browser
 .venv\Scripts\python.exe -m ruff check .   # lint
 ```
 
@@ -587,6 +592,7 @@ Semua dijalankan dari folder `autoapply`, pakai `.venv\Scripts\python.exe`.
 .venv\Scripts\python.exe apply_linkedin.py --queue 3 --min-score 45
 .venv\Scripts\python.exe apply_linkedin.py --list
 .venv\Scripts\python.exe apply_linkedin.py --approve <JOB_ID>
+.venv\Scripts\python.exe apply_linkedin.py --approve-many <ID1>,<ID2>
 
 # Nilai ulang & surat
 .venv\Scripts\python.exe score.py --rescore --top 10

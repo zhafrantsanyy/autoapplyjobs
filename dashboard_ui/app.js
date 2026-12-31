@@ -68,7 +68,7 @@ $("modal").addEventListener("click", (e) => { if (e.target === $("modal")) $("mo
 function confirmBox(title, text, yes) {
   return new Promise((resolve) => {
     let ok = false;
-    const d = dialog("narrow", h("h2", {}, title), ...[text].flat().map((t) => h("p", {}, t)),
+    const d = dialog("narrow", h("h2", {}, title), ...[text].flat().filter(Boolean).map((t) => (t instanceof Node ? t : h("p", {}, t))),
       h("div", { class: "row" }, h("button", { class: "primary", onclick: () => { ok = true; d.close(); } }, yes), closeBtn("Batal")));
     d.addEventListener("close", () => resolve(ok), { once: true });
   });
@@ -92,6 +92,17 @@ async function startFull() {
     "Lamaran LinkedIn hanya disiapkan. Kamu yang mengirimnya satu per satu.",
   ], "Mulai");
   if (ok) await start("full");
+}
+async function sendAll(list) {
+  await loadOverview();
+  const left = overview.quota.remaining, picked = list.slice(0, left);
+  if (!picked.length) throw new Error("Kuota 24 jam sudah habis. Coba lagi nanti.");
+  const ok = await confirmBox(`Kirim ${picked.length} lamaran?`, [
+    h("ul", { class: "picked" }, picked.map((a) => h("li", {}, a.title, h("span", { class: "muted" }, a.company ? `, ${a.company}` : "")))),
+    picked.length < list.length ? `Sisa kuota ${left}, jadi ${list.length - picked.length} lamaran lain tetap di antrean.` : null,
+    "Dikirim satu per satu atas namamu dengan jeda 1 sampai 2,5 menit, dan tidak bisa ditarik dari sini. Pastikan screenshot-nya sudah kamu cek.",
+  ], `Kirim ${picked.length} lamaran`);
+  if (ok) await start("approve_many", { job_ids: picked.map((a) => a.job_id) });
 }
 const stopRun = act(async () => { toast((await api("/api/stop", {})).message); await pollRun(); });
 
@@ -354,7 +365,9 @@ const titleCell = (a) => h("div", {}, h("button", { class: "link", onclick: act(
   h("div", { class: "small muted" }, [a.company, a.location, portal(a.portal), a.score === null ? "" : `skor ${score(a.score)}`].filter(Boolean).join(" · ")));
 function actionList(rows) {
   const groups = Object.keys(HINT).map((k) => [k, rows.filter((r) => r.result === k)]).filter((g) => g[1].length);
-  return groups.map(([k, list]) => h("div", { class: "actions" }, h("h2", {}, `${list[0].label.replace(/ \(.*/, "")} (${list.length})`), h("p", { class: "small muted" }, HINT[k]),
+  return groups.map(([k, list]) => h("div", { class: "actions" }, h("div", { class: "card-head" },
+    h("div", {}, h("h2", {}, `${list[0].label.replace(/ \(.*/, "")} (${list.length})`), h("p", { class: "small muted" }, HINT[k])),
+    k === "queued" && list.length > 1 ? h("button", { class: "primary", "data-run": true, onclick: act(() => sendAll(list)) }, "Kirim semua") : null),
     h("div", { class: "scroll" }, h("table", {}, h("tbody", {}, list.map((a) => h("tr", {}, h("td", { class: "title" }, titleCell(a)), h("td", { class: "act" }, h("div", { class: "row" },
       a.shot ? h("button", { class: "sm", onclick: () => showShot(a.id) }, "Screenshot") : null,
       k === "queued" ? h("button", { class: "sm primary", "data-run": true, onclick: act(async () => {

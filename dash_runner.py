@@ -69,7 +69,10 @@ def _with_portals(steps: tuple[Step, ...], cfg: dict) -> list[Step]:
 
 
 def plan(action: str, cfg: dict, job_id: str = "") -> tuple[str, list[Step]]:
-    """Terjemahkan aksi tombol → (judul, langkah). KeyError bila aksi tidak dikenal."""
+    """Terjemahkan aksi tombol → (judul, langkah). KeyError bila aksi tidak dikenal.
+
+    job_id hanya untuk approve (satu ID) dan approve_many (beberapa ID dipisah koma).
+    """
     if action == "full":
         return "Cari dan lamar", _with_portals(PIPELINE, cfg)
     if action == "search":
@@ -79,6 +82,11 @@ def plan(action: str, cfg: dict, job_id: str = "") -> tuple[str, list[Step]]:
         return f"Kirim lamaran LinkedIn {job_id}", [
             Step("approve", "Kirim lamaran LinkedIn", ("apply_linkedin.py", f"--approve={job_id}"),
                  chrome=True, preflight=True, stop="never")]
+    if action == "approve_many":
+        n = job_id.count(",") + 1
+        return f"Kirim {n} lamaran LinkedIn", [
+            Step("approve", f"Kirim {n} lamaran LinkedIn", ("apply_linkedin.py", f"--approve-many={job_id}"),
+                 chrome=True, preflight=True, stop="gap")]
     single = {s.id: s for s in _with_portals((*PIPELINE, CV_SCAN, DRY_RUN), cfg)}
     step = single[action]
     return step.label, [step]

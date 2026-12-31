@@ -13,8 +13,10 @@ from pathlib import Path
 import pytest
 import yaml
 
+import apply_linkedin as li
 import core
 import dash_data as data
+import dash_runner
 import dash_settings as settings
 import dashboard
 from dash_runner import PIPELINE, Runner, Step, plan
@@ -391,3 +393,72 @@ def test_http_shot_only_serves_png_inside_out(server, conn, home):
     ids = {r["job_id"]: r["id"] for r in conn.execute("SELECT id, job_id FROM applications")}
     assert req(server, "GET", f"/api/shot?id={ids['1']}") == (200, PNG)
     assert req(server, "GET", f"/api/shot?id={ids['2']}")[0] == 404
+
+
+# ------------------------------------------------------------------ kirim semua (LinkedIn)
+@pytest.fixture
+def approve_many(conn, monkeypatch):
+    """Jalankan cmd_approve_many dengan hasil submit palsu; return (kode, terkirim, jeda)."""
+    def run(outcomes, limit=20):
+        calls, gaps = [], []
+        for j in outcomes:
+            add_job(conn, j, portal="linkedin")
+            add_app(conn, j, "queued", portal="linkedin")
+
+        def fake(_browser, c, job_id, cfg=None):
+            calls.append(job_id)
+            core.clear_results(c, "linkedin", job_id)
+            add_app(c, job_id, outcomes[job_id], portal="linkedin")
+
+        monkeypatch.setattr(li, "cmd_approve", fake)
+        monkeypatch.setattr(li.time, "sleep", gaps.append)
+        code = li.cmd_approve_many(None, conn, list(outcomes), cfg={"daily_apply_limit": limit})
+        return code, calls, gaps
+    return run
+
+
+def test_approve_many_sends_all_with_gaps(approve_many):
+    code, calls, gaps = approve_many({"1": "submitted", "2": "submitted", "3": "submitted"})
+    assert (code, calls) == (0, ["1", "2", "3"])
+    assert len(gaps) == 2 and all(60 <= g <= 150 for g in gaps)
+
+
+def test_approve_many_respects_quota(approve_many, conn):
+    code, calls, _ = approve_many({"1": "submitted", "2": "submitted"}, limit=1)
+    assert (code, calls) == (1, ["1"])
+    assert data.is_queued(conn, "2")
+
+
+def test_approve_many_stops_on_uncertain_but_skips_lost_tab(approve_many):
+    code, calls, _ = approve_many({"1": "needs_review", "2": "submit_unconfirmed", "3": "submitted"})
+    assert (code, calls) == (1, ["1", "2"])
+
+
+def test_approve_many_never_resends(conn, monkeypatch):
+    add_app(conn, "1", "submitted", portal="linkedin")
+    monkeypatch.setattr(li, "cmd_approve", lambda *a, **k: pytest.fail("tidak boleh dikirim"))
+    assert li.cmd_approve_many(None, conn, ["1"], cfg={}) == 1
+
+
+def test_approve_many_announces_send_after_gap(approve_many, capsys):
+    """Baris terakhir sebelum submit tidak boleh "jeda", supaya Hentikan tidak memutus submit."""
+    approve_many({"1": "submitted", "2": "submitted"})
+    lines = [ln.strip() for ln in capsys.readouterr().out.splitlines() if ln.strip()]
+    i = next(n for n, ln in enumerate(lines) if ln.startswith("jeda "))
+    assert lines[i + 1] == "[2/2] mengirim 2"
+
+
+def test_http_approve_many_requires_every_job_queued(server, conn, monkeypatch):
+    started = []
+    monkeypatch.setattr(server.runner, "start", lambda *a: started.append(a) or True)
+    fill_setup()
+    for j, result in (("1", "queued"), ("2", "queued"), ("3", "needs_review")):
+        add_job(conn, j, portal="linkedin")
+        add_app(conn, j, result, portal="linkedin")
+    for bad in (None, [], ["1", "3"], ["1,2"]):
+        assert post(server, "/api/run", {"action": "approve_many", "job_ids": bad})[0] in (400, 409)
+    assert not started
+    assert post(server, "/api/run", {"action": "approve_many", "job_ids": ["1", "2", "1"]})[0] == 200
+    step = started[0][1][0]
+    assert step.args == ("apply_linkedin.py", "--approve-many=1,2")
+    assert step.id in dash_runner.APPLYING and step.stop == "gap"

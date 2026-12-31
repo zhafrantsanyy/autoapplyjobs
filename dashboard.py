@@ -258,13 +258,20 @@ class Handler(BaseHTTPRequestHandler):
 
     def _run(self, body: dict) -> None:
         action, job_id = str(body.get("action") or ""), str(body.get("job_id") or "")
-        if action == "approve":
+        if action in ("approve", "approve_many"):
+            # hanya kirim daftar yang dilihat & dikonfirmasi pengguna
+            ids = body.get("job_ids") if action == "approve_many" else [job_id]
+            if not isinstance(ids, list) or not ids:
+                raise ApiError(400, "Pilih minimal satu lamaran")
+            ids = list(dict.fromkeys(str(i) for i in ids))
             conn = core.connect()
             try:
-                if not data.is_queued(conn, job_id):
-                    raise ApiError(409, "Lamaran ini tidak sedang menunggu persetujuan")
+                if not all("," not in i and data.is_queued(conn, i) for i in ids):
+                    raise ApiError(409, "Antrean sudah berubah: ada lamaran yang tidak lagi menunggu "
+                                        "persetujuan. Muat ulang halaman ini.")
             finally:
                 conn.close()
+            job_id = ",".join(ids)
         try:
             cfg = core.load_config()
         except Exception as exc:  # noqa: BLE001
