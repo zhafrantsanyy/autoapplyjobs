@@ -22,6 +22,7 @@ import re
 import random
 import sqlite3
 import time
+from datetime import datetime, timedelta, timezone
 
 from playwright.sync_api import sync_playwright
 
@@ -430,12 +431,29 @@ def answer_groups(page, info: dict, screen: dict) -> tuple[int, list[str]]:
             unresolved.append(f"[radio] opsi '{want}' tidak ada: {q[:60]}")
             continue
         try:
-            clicked = page.evaluate(
-                "(id) => { const el = document.getElementById(id); if (!el) return false; el.click(); return true; }",
-                hit["id"],
-            )
+            ok = False
+            loc = None
+            if hasattr(page, "locator"):
+                try:
+                    loc = page.locator(f"[id={json.dumps(str(hit['id']))}]").first
+                    if loc.count():
+                        loc.click(force=True, timeout=4000)
+                        ok = True
+                except Exception:  # noqa: BLE001
+                    ok = False
+            if not ok:
+                ok = bool(page.evaluate(
+                    "(id) => { const el = document.getElementById(id); if (!el) return false; el.click(); return true; }",
+                    hit["id"],
+                ))
             page.wait_for_timeout(400)
-            if clicked:
+            if ok and loc is not None:
+                try:
+                    if loc.count() and not loc.is_checked():
+                        ok = False
+                except Exception:  # noqa: BLE001
+                    pass
+            if ok:
                 answered += 1
             else:
                 unresolved.append(f"[radio] gagal klik: {q[:60]}")
@@ -458,7 +476,7 @@ def prepare(page, cv_key: str, screen: dict, letter: str = "", company: str = ""
         # deteksi halaman yang tidak berubah setelah klik Next/Review (validasi macet)
         sig = (
             info.get("progress") or "", info.get("heading") or "",
-            len(info.get("blanks") or []), len(info.get("radios") or []),
+            tuple(info.get("blanks") or []), len(info.get("radios") or []),
             len(info.get("selects") or []), len(info.get("texts") or []),
             len(info.get("groups") or []),
         )
@@ -475,20 +493,26 @@ def prepare(page, cv_key: str, screen: dict, letter: str = "", company: str = ""
             if jsa.resume_failed(rres):
                 resume_unresolved = f"[resume] {rres}"
 
-        _, unresolved = answer_selects(page, info, screen)
-        _, unresolved_t = fill_texts(page, info, screen, letter, company)
-        _, unresolved_g = answer_groups(page, info, screen)
-        all_unresolved = ([resume_unresolved] if resume_unresolved else []) + unresolved + unresolved_t + unresolved_g
+        ans_s, unresolved = answer_selects(page, info, screen)
+        ans_t, unresolved_t = fill_texts(page, info, screen, letter, company)
+        ans_g, unresolved_g = answer_groups(page, info, screen)
+        base_unresolved = ([resume_unresolved] if resume_unresolved else []) + unresolved + unresolved_t + unresolved_g
 
         # cek ulang setelah pengisian: snapshot `info` sudah usang untuk field kosong
         fresh = page_info(page)
-        if fresh.get("blanks"):
-            all_unresolved += [f"field kosong: {b}" for b in fresh["blanks"]]
-
-        if all_unresolved:
+        fresh_blanks = fresh.get("blanks") or []
+        old_blanks = info.get("blanks") or []
+        if base_unresolved:
             return {"result": "needs_review", "steps": steps,
-                    "unresolved": all_unresolved, "info": info}
-        if _is_review(fresh) and not fresh.get("blanks"):
+                    "unresolved": base_unresolved, "info": info}
+        if fresh_blanks:
+            # field baru muncul setelah radio/select diisi → scan & isi sekali lagi
+            if (ans_s + ans_t + ans_g) > 0 and set(fresh_blanks) != set(old_blanks):
+                steps.append("ulang-isi")
+                continue
+            return {"result": "needs_review", "steps": steps,
+                    "unresolved": [f"field kosong: {b}" for b in fresh_blanks], "info": fresh}
+        if _is_review(fresh):
             return {"result": "at_review", "steps": steps, "info": fresh}
 
         if not click_any(page, ("button:has-text('Review')", "button:has-text('Next')",
@@ -553,10 +577,17 @@ def cmd_queue(browser, conn: sqlite3.Connection, limit: int, min_score: float,
               retry_failed: bool = False, retry_review: bool = False) -> int:
     if cfg is None:
         cfg = core.load_config()
-    with conn:
-        pending = conn.execute(
-            "SELECT COUNT(*) FROM applications WHERE portal='linkedin' AND result='queued'"
-        ).fetchone()[0]
+    # antrean queued yang tab-nya sudah tidak ada (mis. Chrome ditutup > 48 jam)
+    # di-reset ke needs_review supaya tidak memblokir kuota & bisa di-queue ulang
+    stale_cutoff = (datetime.now(timezone.utc) - timedelta(hours=48)).isoformat(timespec="seconds")
+    conn.execute(
+        "UPDATE applications SET result='needs_review' WHERE portal='linkedin'"
+        " AND result='queued' AND applied_at < ?", (stale_cutoff,),
+    )
+    conn.commit()
+    pending = conn.execute(
+        "SELECT COUNT(*) FROM applications WHERE portal='linkedin' AND result='queued'"
+    ).fetchone()[0]
     budget = max(0, core.remaining_quota(conn, cfg) - int(pending or 0))
     want = min(limit, budget)
     print(f"kuota tersisa (24 jam, dikurangi {pending} antrean queued): {budget}")
@@ -665,6 +696,13 @@ def cmd_approve(browser, conn: sqlite3.Connection, job_id: str, cfg: dict | None
     if core.remaining_quota(conn, cfg) <= 0:
         print("STOP: kuota harian habis — naikkan daily_apply_limit kalau memang perlu")
         return 1
+    pending_row = conn.execute(
+        "SELECT 1 FROM applications WHERE portal='linkedin' AND job_id=?"
+        " AND result IN ('queued','needs_review') LIMIT 1", (job_id,),
+    ).fetchone()
+    if not pending_row:
+        print(f"STOP: {job_id} tidak ada di antrean (queued/needs_review) — jalankan --queue dulu")
+        return 1
 
     # bisa ada beberapa tab untuk lowongan yang sama (dari percobaan berulang);
     # pilih tab yang benar-benar sudah di tahap Review.
@@ -703,6 +741,11 @@ def cmd_approve(browser, conn: sqlite3.Connection, job_id: str, cfg: dict | None
             print("tombol Submit tidak bisa diklik — antrean di-reset ke needs_review")
             _downgrade_queued(conn, job_id)
             return 1
+        after_url = (page.url or "").lower()
+        if any(k in after_url for k in ("/login", "authwall", "/checkpoint", "/uas/login")):
+            _downgrade_queued(conn, job_id)
+            print("sesi login habis saat submit — antrean di-reset ke needs_review, login ulang lalu --queue")
+            return 1
         # butuh bukti positif ("Application sent"); dialog yang hilang saja belum cukup
         try:
             sent = jsa.wait_until_sent(page, before, url_before, tries=5) and not _is_review(page_info(page))
@@ -726,6 +769,10 @@ def cmd_approve(browser, conn: sqlite3.Connection, job_id: str, cfg: dict | None
         conn.commit()
         print(f"{result} | bukti: {evidence}")
         return 0 if result == "submitted" else 1
+    except Exception as exc:  # noqa: BLE001
+        print(f"gagal approve {job_id}: {str(exc)[:100]} — antrean di-reset ke needs_review")
+        _downgrade_queued(conn, job_id)
+        return 1
     finally:
         try:
             page.close()

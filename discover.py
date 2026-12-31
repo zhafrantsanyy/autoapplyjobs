@@ -13,6 +13,7 @@ Pakai:
 from __future__ import annotations
 
 import argparse
+import email.utils
 import html
 import random
 import re
@@ -45,6 +46,30 @@ def now() -> str:
     return core.now_iso()
 
 
+def _retry_after_seconds(resp) -> float | None:
+    """Parse header Retry-After (detik atau HTTP-date); None kalau tidak ada/valid."""
+    raw = (resp.headers.get("Retry-After") or "").strip()
+    if not raw:
+        return None
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        pass
+    try:
+        dt = email.utils.parsedate_to_datetime(raw)
+        if dt.tzinfo is None:
+            return None
+        return max(0.0, (dt - datetime.now(timezone.utc)).total_seconds())
+    except (TypeError, ValueError):
+        return None
+
+
+def _truthy(value) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "y")
+    return bool(value)
+
+
 def _get(url: str, params: dict | None = None, timeout: int = 25,
          max_attempts: int = 3, headers: dict | None = None) -> requests.Response | None:
     """GET dengan retry terbatas + backoff (429 tunggu 40-70s, 5xx/timeout pendek)."""
@@ -63,13 +88,11 @@ def _get(url: str, params: dict | None = None, timeout: int = 25,
         if r.status_code in (429, 500, 502, 503, 504):
             if attempt < max_attempts:
                 if r.status_code == 429:
-                    ra = r.headers.get("Retry-After")
-                    try:
-                        wait = max(40.0, float(ra)) if ra else random.uniform(40, 70)
-                    except ValueError:
-                        wait = random.uniform(40, 70)
+                    wait = _retry_after_seconds(r) or (
+                        random.uniform(40, 70) if "linkedin.com" in url else random.uniform(5, 15))
                 else:
                     wait = random.uniform(3, 8) * attempt
+                wait = min(float(wait), 120.0)
                 print(f"  ~ HTTP {r.status_code}, tunggu {wait:.0f}s ({attempt}/{max_attempts})",
                       file=sys.stderr)
                 r.close()
@@ -90,7 +113,7 @@ def fetch_kalibrr(keyword: str, location: str, pages: int, delay: float = 1.0) -
     limit = 30
     total: int | None = None
     for _page in range(pages):
-        if total is not None and offset >= total:
+        if total and offset >= total:
             break
         params = {"limit": limit, "offset": offset, "text": keyword}
         r = _get("https://www.kalibrr.com/kjs/job_board/search", params=params)
@@ -107,9 +130,10 @@ def fetch_kalibrr(keyword: str, location: str, pages: int, delay: float = 1.0) -
             break
         if total is None:
             try:
-                total = int((payload or {}).get("count") or 0)
+                raw_total = int((payload or {}).get("count") or 0)
             except (TypeError, ValueError):
-                total = 0
+                raw_total = 0
+            total = raw_total if raw_total > 0 else 0
         for j in jobs:
             if not isinstance(j, dict):
                 continue
@@ -126,13 +150,14 @@ def fetch_kalibrr(keyword: str, location: str, pages: int, delay: float = 1.0) -
                     country = clean(ac.get("country") or "")
             else:
                 city = clean(g)
-            if country and not core.phrase_in("indonesia", country):
+            if country and not (core.phrase_in("indonesia", country)
+                                or country.strip().lower() == "id"):
                 continue
             if location and location.lower() not in ("indonesia", ""):
                 if not core.phrase_in(location, city):
                     continue
             sal = ""
-            if j.get("salary_shown") and j.get("base_salary"):
+            if _truthy(j.get("salary_shown")) and j.get("base_salary"):
                 try:
                     base = int(float(j["base_salary"]))
                     mx = int(float(j.get("maximum_salary") or 0)) or None
@@ -228,7 +253,7 @@ def fetch_linkedin(keyword: str, location: str, pages: int, delay: float = 20.0)
     start = 0
     seen: set[str] = set()
     for _page in range(pages):
-        if start > 1000:
+        if start >= 1000:
             break
         params = {"keywords": keyword, "location": location, "start": start}
         r = _get("https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search",
@@ -236,7 +261,7 @@ def fetch_linkedin(keyword: str, location: str, pages: int, delay: float = 20.0)
         body = r.text if (r is not None and r.status_code == 200) else ""
         raw = _raw_linkedin_card_count(body)
         items = parse_linkedin_html(body)
-        if not items:
+        if raw == 0 or (not items and raw == 0):
             if delay > 0:
                 time.sleep(delay)
             break
@@ -332,14 +357,19 @@ def fetch_dealls(keyword: str, location: str, pages: int, delay: float = 1.0) ->
                     continue
             out.append(it)
         data = payload.get("data") if isinstance(payload, dict) else {}
-        total_pages = data.get("totalPages") if isinstance(data, dict) else 1
+        raw_pages = data.get("totalPages") if isinstance(data, dict) else None
         try:
-            total_pages = int(total_pages or 1)
+            total_pages = int(raw_pages) if raw_pages is not None else None
         except (TypeError, ValueError):
-            total_pages = 1
+            total_pages = None
         if delay > 0:
             time.sleep(delay)
-        if not items or page >= total_pages:
+        if not items:
+            break
+        if total_pages is not None:
+            if page >= total_pages:
+                break
+        elif len(items) < 50:
             break
     return out
 
@@ -351,7 +381,10 @@ KARIRHUB_HEADERS = {**HEADERS, "Accept": "application/json"}
 
 def _epoch_to_date(value) -> str:
     try:
-        return datetime.fromtimestamp(int(value), timezone.utc).strftime("%Y-%m-%d")
+        num = float(value)
+        if num > 1e12:      # epoch milidetik
+            num /= 1000.0
+        return datetime.fromtimestamp(int(num), timezone.utc).strftime("%Y-%m-%d")
     except (TypeError, ValueError, OSError, OverflowError):
         return str(value or "")[:10]
 
@@ -368,6 +401,9 @@ def parse_karirhub_payload(payload: dict) -> list[dict]:
         title = clean(j.get("title") or "")
         if not job_id or not title:
             continue
+        link = str(j.get("platform_link") or "").strip()
+        if not link:
+            continue     # tanpa link lamaran, lowongan tidak bisa ditindaklanjuti
         skills = [clean(s) for s in (j.get("skills") or []) if isinstance(s, str)]
         salary = ""
         if j.get("show_salary"):
@@ -384,7 +420,7 @@ def parse_karirhub_payload(payload: dict) -> list[dict]:
             "title": title,
             "company": clean(j.get("company_name") or ""),
             "location": clean(j.get("city_name") or ""),
-            "url": str(j.get("platform_link") or "https://karirhub.kemnaker.go.id/"),
+            "url": link,
             "salary": salary,
             "posted": _epoch_to_date(j.get("published_at")),
             "keyword": "",
@@ -455,7 +491,7 @@ def parse_himalayas_payload(payload: dict) -> list[dict]:
         if mn or mx:
             period = str(j.get("salaryPeriod") or "")
             salary = f"{cur} {mn or ''}-{mx or ''}/{period}".strip()
-        desc = clean(_TAG_RE.sub(" ", str(j.get("description") or "")))
+        desc = clean(_TAG_RE.sub(" ", html.unescape(str(j.get("description") or ""))))
         out.append({
             "portal": "himalayas",
             "job_id": job_id,
@@ -522,7 +558,7 @@ def excluded(title: str, cfg: dict) -> bool:
     if any(core.phrase_any_in(bad, t) for bad in (cfg.get("exclude_title") or [])):
         return True
     must = cfg.get("must_include_title") or []
-    if must and not any(core.phrase_in(good, t) for good in must):
+    if must and not any(core.phrase_any_in(good, t) for good in must):
         return True
     return False
 
@@ -566,9 +602,19 @@ def main() -> int:
     cfg = core.load_config()
     keywords = args.keyword or core.search_keywords(cfg, core.load_profile())
     location = args.location or cfg.get("location") or "Indonesia"
-    pages = int(cfg.get("max_pages") or 1)
+    try:
+        pages = max(1, int(cfg.get("max_pages") or 1))
+    except (TypeError, ValueError):
+        print("config.yaml: max_pages harus angka", file=sys.stderr)
+        return 2
     portals = args.portal or cfg.get("portals") or ["kalibrr"]
-    li_delay = float(cfg.get("linkedin_request_delay", 20))
+    if isinstance(portals, str):
+        portals = [portals]
+    try:
+        li_delay = float(cfg.get("linkedin_request_delay", 20))
+    except (TypeError, ValueError):
+        print("config.yaml: linkedin_request_delay harus angka", file=sys.stderr)
+        return 2
 
     conn = None if args.dry_run else core.connect()
 
@@ -606,7 +652,7 @@ def main() -> int:
                     else:
                         seen_dry.add(key)
                         totals["new"] += 1
-                    collected.append(job)
+                        collected.append(job)
                 else:
                     totals[upsert(conn, job)] += 1
             if conn is not None:

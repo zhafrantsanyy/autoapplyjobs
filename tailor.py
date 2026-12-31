@@ -83,6 +83,8 @@ def main() -> int:
     ap.add_argument("--cv", help="override CV key (default: cv_id lowongan)")
     ap.add_argument("--save", action="store_true", help="simpan ke out/tailor/<portal>-<id>.md")
     args = ap.parse_args()
+    if args.top < 1:
+        ap.error("--top harus >= 1")
 
     conn = core.connect()
 
@@ -118,13 +120,14 @@ def main() -> int:
         print(f"\n=== {r['title']} — {r['company']} (CV: {cv_key}) ===")
         print(report)
         if args.save:
-            out_dir.mkdir(parents=True, exist_ok=True)
+            out_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            safe_portal = re.sub(r"[^\w.-]+", "_", str(r["portal"]))
             safe_jid = re.sub(r"[^\w.-]+", "_", str(r["job_id"]))
-            fn = out_dir / f"{r['portal']}-{safe_jid}.md"
-            fn.write_text(report, encoding="utf-8")
-            core.harden_file(fn)
+            fn = out_dir / f"{safe_portal}-{safe_jid}.md"
+            core.write_private(fn, report)
             print(f"disimpan: {fn}")
         made += 1
+    conn.close()
     return 0 if made else 1
 
 

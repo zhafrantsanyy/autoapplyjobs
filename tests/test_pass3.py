@@ -5,6 +5,8 @@ import json
 import os
 import stat
 
+import pytest
+
 import apply_linkedin as li
 import batch_apply
 import core
@@ -224,6 +226,7 @@ def test_jobstreet_select_and_checkbox_handlers(monkeypatch):
     assert all(e["job_id"] == "j9" for e in logs)
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits")
 def test_question_log_and_screenshot_permissions(tmp_path, monkeypatch):
     monkeypatch.setattr(jsa, "OUT", tmp_path)
     monkeypatch.setattr(core, "OUT", tmp_path)

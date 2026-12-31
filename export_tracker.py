@@ -28,7 +28,7 @@ def main() -> None:
     for i, (portal, job_id, at, cv, result, title, company, loc, url, score) in enumerate(rows, 1):
         ws.append([
             i, tracker.wkt(at), tracker.safe_text(portal), tracker.safe_text(company),
-            tracker.safe_text(title), tracker.safe_text(loc), score, tracker.safe_text(cv),
+            tracker.safe_text(title), tracker.safe_text(loc), tracker.safe_text(score), tracker.safe_text(cv),
             tracker.safe_text(tracker.TAMPIL.get(result, result)),
             tracker.safe_text(tracker.TAHAP.get(result, "-")),
             tracker.safe_url(url), "",

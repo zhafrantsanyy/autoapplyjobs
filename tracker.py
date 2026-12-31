@@ -42,7 +42,7 @@ HEADERS = ["No", "Tanggal (WIB)", "Portal", "Perusahaan", "Posisi", "Lokasi",
 TRACKED_RESULTS = (
     "submitted", "queued", "needs_review", "external_site", "failed",
     "submit_button_not_found", "submit_unconfirmed", "login_required",
-    "no_continue", "error",
+    "no_continue", "error", "skipped",
 )
 
 

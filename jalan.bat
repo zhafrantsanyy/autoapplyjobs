@@ -11,7 +11,7 @@ set STEP=
 
 if not exist "%PY%" (
   echo .venv belum ada. Jalankan setup.bat dulu.
-  pause
+  if not defined AUTOAPPLY_NO_PAUSE pause
   exit /b 1
 )
 
@@ -95,7 +95,7 @@ echo  PIPELINE BERHENTI di langkah %STEP%.
 echo  Perbaiki penyebabnya (lihat pesan di atas / README bagian 13)
 echo  lalu jalankan ulang jalan.bat — data yang sudah tersimpan aman.
 echo ============================================================
-pause
+if not defined AUTOAPPLY_NO_PAUSE pause
 exit /b 1
 
 :selesai
@@ -104,4 +104,4 @@ echo Selesai. Untuk mengirim LinkedIn setelah Review:
 echo    .venv\Scripts\python.exe apply_linkedin.py --approve JOB_ID
 echo Cek konfigurasi kapan saja:
 echo    .venv\Scripts\python.exe preflight.py --check-db
-pause
+if not defined AUTOAPPLY_NO_PAUSE pause

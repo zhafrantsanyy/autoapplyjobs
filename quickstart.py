@@ -20,6 +20,8 @@ import shutil
 import sys
 import time
 
+import yaml
+
 import core
 import dash_settings as settings
 
@@ -40,8 +42,8 @@ def _yaml_scalar(v) -> str:
 
 
 def _replace_scalar(text: str, key: str, value) -> str:
-    """Ganti nilai scalar `key: ...` (komentar inline dihapus) atau tambahkan di akhir."""
-    pat = re.compile(rf"^(\s*){re.escape(key)}:[ \t]*[^\n#]*?(\s+#.*)?$", re.M)
+    """Ganti nilai scalar `key: ...` (seluruh baris) atau tambahkan di akhir."""
+    pat = re.compile(rf"^(\s*){re.escape(key)}:[^\n]*$", re.M)
     new, n = pat.subn(lambda m: f"{m.group(1)}{key}: {_yaml_scalar(value)}", text, count=1)
     if n == 0:
         if new and not new.endswith("\n"):
@@ -51,7 +53,7 @@ def _replace_scalar(text: str, key: str, value) -> str:
 
 
 def _replace_list(text: str, key: str, items: list[str]) -> str:
-    """Ganti blok list `key:` (item `- ...`) atau tambahkan blok baru."""
+    """Ganti blok list `key:` (termasuk flow list & komentar di dalamnya) atau tambahkan."""
     if not items:
         return text
     lines = text.splitlines()
@@ -60,15 +62,25 @@ def _replace_list(text: str, key: str, items: list[str]) -> str:
     replaced = False
     while i < len(lines):
         line = lines[i]
-        m = re.match(rf"^(\s*){re.escape(key)}:\s*(\[\])?\s*(#.*)?$", line)
+        m = re.match(rf"^(\s*){re.escape(key)}:\s*(\[.*\])?\s*(#.*)?$", line)
         if m and not replaced:
             indent = m.group(1)
             item_indent = indent + "  "
             j = i + 1
+            # konsumsi semua baris yang lebih menjorok (item list, komentar, baris kosong)
             while j < len(lines):
                 nxt = lines[j]
+                if not nxt.strip():
+                    # kosong: hanya konsumsi jika baris setelahnya masih menjorok
+                    k = j + 1
+                    while k < len(lines) and not lines[k].strip():
+                        k += 1
+                    if k < len(lines) and len(lines[k]) - len(lines[k].lstrip()) > len(indent):
+                        j = k
+                        continue
+                    break
                 nxt_indent = len(nxt) - len(nxt.lstrip())
-                if nxt.strip() and nxt_indent > len(indent) and nxt.lstrip().startswith("- "):
+                if nxt_indent > len(indent):
                     j += 1
                     continue
                 break
@@ -87,6 +99,23 @@ def _replace_list(text: str, key: str, items: list[str]) -> str:
     return "\n".join(out) + "\n"
 
 
+def _parse_int(value, default=None):
+    """Parse integer dari input user; dukung format Indonesia 7.000.000."""
+    if value in (None, ""):
+        return default
+    if isinstance(value, (int, float)):
+        return int(value)
+    text = str(value).strip()
+    try:
+        return int(float(text))
+    except ValueError:
+        pass
+    digits = core.salary_digits(text)
+    if digits:
+        return int(digits)
+    return default
+
+
 def _as_lines(value) -> list[str]:
     if isinstance(value, str):
         return [x.strip() for x in value.split(",") if x.strip()]
@@ -103,22 +132,16 @@ def fill_profile_text(text: str, answers: dict) -> str:
         val = answers.get(key)
         if val not in (None, ""):
             out = _replace_scalar(out, key, str(val).strip())
-    years = answers.get("tahun_pengalaman")
-    if years not in (None, ""):
-        try:
-            out = _replace_scalar(out, "tahun_pengalaman", int(float(years)))
-        except (TypeError, ValueError):
-            pass
+    years = _parse_int(answers.get("tahun_pengalaman"))
+    if years is not None:
+        out = _replace_scalar(out, "tahun_pengalaman", max(0, years))
     for key in ("target_roles", "skills", "lokasi_diterima"):
         items = _as_lines(answers.get(key))
         if items:
             out = _replace_list(out, key, items)
-    min_salary = answers.get("salary_min_idr")
-    if min_salary not in (None, ""):
-        try:
-            out = _replace_scalar(out, "gaji_minimum", max(0, int(float(min_salary))))
-        except (TypeError, ValueError):
-            pass
+    min_salary = _parse_int(answers.get("salary_min_idr"))
+    if min_salary is not None:
+        out = _replace_scalar(out, "gaji_minimum", max(0, min_salary))
     return out
 
 
@@ -134,12 +157,9 @@ def fill_screen_text(text: str, answers: dict) -> str:
     if answers.get("current_salary"):
         form["current_salary"] = core.salary_digits(str(answers["current_salary"]))
     out = settings.fill_screening(text, form)[0]
-    years = answers.get("tahun_pengalaman")
-    if years not in (None, ""):
-        try:
-            out = settings.set_scalar(out, "years_experience_text", settings.years_text(int(float(years))))
-        except (TypeError, ValueError):
-            pass
+    years = _parse_int(answers.get("tahun_pengalaman"))
+    if years is not None:
+        out = settings.set_scalar(out, "years_experience_text", settings.years_text(max(0, years)))
     return out
 
 
@@ -240,6 +260,16 @@ def main() -> int:
         print(new_profile[:1500])
         return 0
 
+    # pastikan hasil edit masih YAML valid SEBELUM menimpa file
+    try:
+        parsed_profile = yaml.safe_load(new_profile) or {}
+        parsed_screen = yaml.safe_load(new_screen) or {}
+        if not isinstance(parsed_profile, dict) or not isinstance(parsed_screen, dict):
+            raise ValueError("hasil bukan mapping YAML")
+    except Exception as exc:  # noqa: BLE001
+        print(f"\nDibatalkan: hasil edit bukan YAML valid ({exc}). File lama tidak diubah.")
+        return 2
+
     ts = time.strftime("%Y%m%d-%H%M%S")
     for p in (PROFILE, SCREENING):
         bak = p.with_name(f"{p.name}.bak-{ts}")
@@ -248,7 +278,7 @@ def main() -> int:
     core.write_private(PROFILE, new_profile)
     core.write_private(SCREENING, new_screen)
 
-    problems = core.validate_setup(core.load_profile(), core.load_screen(), core.load_config())
+    problems = core.validate_setup(parsed_profile, parsed_screen, core.load_config())
     if problems:
         print("\nFile tersimpan, tapi masih ada masalah konfigurasi:")
         for p in problems:

@@ -11,39 +11,60 @@ Pakai:
 from __future__ import annotations
 
 import argparse
+import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import core
 
+_ARCHIVE_WHERE = (
+    "status IN ('new','scored') AND COALESCE(last_seen, first_seen) IS NOT NULL"
+    " AND COALESCE(last_seen, first_seen) < ?"
+    " AND NOT EXISTS (SELECT 1 FROM applications a"
+    "   WHERE a.portal=jobs.portal AND a.job_id=jobs.job_id AND COALESCE(a.result,'') != 'draft')"
+)
+
 
 def archive_stale(conn, days: int = 30, now: datetime | None = None) -> int:
-    """Tandai lowongan status new/scored yang belum terlihat >= days & belum pernah dilamar."""
+    """Tandai lowongan status new/scored yang belum terlihat >= days & belum dilamar."""
     now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
     cutoff = (now - timedelta(days=days)).isoformat(timespec="seconds")
-    cur = conn.execute(
-        "UPDATE jobs SET status='archived'"
-        " WHERE status IN ('new','scored') AND last_seen IS NOT NULL AND last_seen < ?"
-        " AND NOT EXISTS (SELECT 1 FROM applications a"
-        "   WHERE a.portal=jobs.portal AND a.job_id=jobs.job_id AND a.result != 'draft')",
-        (cutoff,),
-    )
+    cur = conn.execute(f"UPDATE jobs SET status='archived' WHERE {_ARCHIVE_WHERE}", (cutoff,))
     conn.commit()
     return int(cur.rowcount or 0)
 
 
+def count_stale(conn, days: int = 30, now: datetime | None = None) -> int:
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    cutoff = (now - timedelta(days=days)).isoformat(timespec="seconds")
+    row = conn.execute(f"SELECT COUNT(*) FROM jobs WHERE {_ARCHIVE_WHERE}", (cutoff,)).fetchone()
+    return int(row[0] or 0) if row else 0
+
+
 def prune_screenshots(out_dir, days: int = 14, now: datetime | None = None,
                       dry_run: bool = False) -> list[str]:
-    """Hapus *.png di out_dir yang lebih tua dari `days` hari; return nama file."""
+    """Hapus *.png (bukan symlink) di out_dir yang lebih tua dari `days` hari."""
+    if days < 0:
+        raise ValueError("days tidak boleh negatif")
     now = now or datetime.now(timezone.utc)
     cutoff = (now - timedelta(days=days)).timestamp()
     removed: list[str] = []
     d = Path(out_dir)
     if not d.exists():
         return removed
+    base = d.resolve()
     for p in sorted(d.glob("*.png")):
         try:
-            if p.is_file() and p.stat().st_mtime < cutoff:
+            st = p.lstat()
+            if not p.is_file() or p.is_symlink():
+                continue
+            if p.resolve().parent != base:      # jangan sentuh file di luar out/
+                continue
+            if st.st_mtime < cutoff:
                 if not dry_run:
                     p.unlink()
                 removed.append(p.name)
@@ -61,27 +82,33 @@ def main() -> int:
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
 
+    if args.archive_stale_days < 0 or args.prune_screenshots_days < 0:
+        ap.error("nilai hari tidak boleh negatif")
     if not args.archive_stale_days and not args.prune_screenshots_days:
         ap.print_help()
         return 0
 
-    conn = core.connect()
     if args.archive_stale_days > 0:
         if args.dry_run:
-            cutoff = (datetime.now(timezone.utc) - timedelta(days=args.archive_stale_days)).isoformat(
-                timespec="seconds")
-            n = conn.execute(
-                "SELECT COUNT(*) FROM jobs WHERE status IN ('new','scored')"
-                " AND last_seen IS NOT NULL AND last_seen < ?"
-                " AND NOT EXISTS (SELECT 1 FROM applications a"
-                "   WHERE a.portal=jobs.portal AND a.job_id=jobs.job_id AND a.result != 'draft')",
-                (cutoff,),
-            ).fetchone()[0]
+            n = 0
+            if core.DB.exists():
+                # read-only: jangan buat/migrasi DB untuk sekadar hitung
+                try:
+                    conn = sqlite3.connect(f"file:{core.DB}?mode=ro", uri=True)
+                    try:
+                        n = count_stale(conn, args.archive_stale_days)
+                    finally:
+                        conn.close()
+                except sqlite3.Error:
+                    n = 0
             print(f"[dry-run] akan diarsipkan: {n} lowongan")
         else:
-            n = archive_stale(conn, args.archive_stale_days)
+            conn = core.connect()
+            try:
+                n = archive_stale(conn, args.archive_stale_days)
+            finally:
+                conn.close()
             print(f"diarsipkan: {n} lowongan (belum terlihat >= {args.archive_stale_days} hari)")
-    conn.close()
 
     if args.prune_screenshots_days > 0:
         removed = prune_screenshots(core.OUT, args.prune_screenshots_days, dry_run=args.dry_run)

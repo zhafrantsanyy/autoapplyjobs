@@ -115,6 +115,11 @@ DONE_RESULTS = (
 RETRYABLE_RESULTS = (
     "failed", "submit_button_not_found", "login_required", "no_continue", "error",
 )
+# hasil yang tidak boleh diulang otomatis di LinkedIn queue
+NON_RETRY_RESULTS = (
+    "submitted", "queued", "failed", "submit_unconfirmed", "external_site",
+    "login_required", "no_continue", "error", "skipped", "submit_button_not_found",
+)
 
 
 # ------------------------------------------------------------------ waktu
@@ -160,6 +165,10 @@ _PHRASE_VARIANTS = {
     "fresh graduate": ("fresh graduates", "fresh grad"),
     "part time": ("parttime",),
 }
+# buat simetris: "internship" juga harus menangkap "intern"
+for _k, _vs in list(_PHRASE_VARIANTS.items()):
+    for _v in _vs:
+        _PHRASE_VARIANTS.setdefault(_v, tuple(sorted(set(_PHRASE_VARIANTS.get(_v, ())) | {_k})))
 
 
 def phrase_any_in(term: str, text: str) -> bool:
@@ -425,7 +434,7 @@ def daily_cap(cfg: dict) -> int:
     if raw is None:
         return DEFAULT_DAILY_LIMIT
     try:
-        return max(0, int(raw))
+        return max(0, int(float(raw)))
     except (TypeError, ValueError):
         return DEFAULT_DAILY_LIMIT
 
@@ -456,7 +465,7 @@ def remaining_quota(conn: sqlite3.Connection, cfg: dict, portal: str | None = No
 # ------------------------------------------------------------------ path util
 def ensure_out_dirs() -> None:
     for p in (DATA_DIR, OUT, COVERLETTER_DIR, BRIEF_DIR, CV_DIR):
-        p.mkdir(parents=True, exist_ok=True)
+        p.mkdir(parents=True, exist_ok=True, mode=0o700)
 
 
 def harden_file(path) -> None:
@@ -522,25 +531,33 @@ def letter_body(text: str) -> str:
 
 # ------------------------------------------------------------------ gaji
 _UNIT_MULT = {
-    "jt": 1_000_000, "juta": 1_000_000, "million": 1_000_000,
+    "jt": 1_000_000, "juta": 1_000_000, "million": 1_000_000, "m": 1_000_000,
     "rb": 1_000, "ribu": 1_000, "thousand": 1_000, "k": 1_000,
     "miliar": 1_000_000_000, "milyar": 1_000_000_000, "billion": 1_000_000_000,
 }
 _UNIT_RE = re.compile(
-    r"(\d+(?:[.,]\d+)*)\s*(jt|juta|million|rb|ribu|thousand|k|miliar|milyar|billion)(?![a-z])",
+    r"(\d+(?:[.,]\d+)*)\s*(miliar|milyar|billion|million|thousand|juta|ribu|jt|rb|k|m)(?![a-z])",
     re.I,
 )
 _RANGE_RE = re.compile(
-    r"(\d+(?:[.,]\d+)*)\s*(jt|juta|million|rb|ribu|thousand|k|miliar|milyar|billion)?"
+    r"(\d+(?:[.,]\d+)*)\s*(miliar|milyar|billion|million|thousand|juta|ribu|jt|rb|k|m)?"
     r"\s*(?:-|–|—|sampai|hingga|\bto\b)\s*"
     r"(?:rp\.?\s*|idr\s*|s\$\s*|sgd\s*|usd\s*)?"
-    r"(\d+(?:[.,]\d+)*)\s*(jt|juta|million|rb|ribu|thousand|k|miliar|milyar|billion)?",
+    r"(\d+(?:[.,]\d+)*)\s*(miliar|milyar|billion|million|thousand|juta|ribu|jt|rb|k|m)?",
     re.I,
 )
+_PLAIN_RANGE_RE = re.compile(
+    r"(\d[\d.,]*)\s*(?:-|–|—|sampai|hingga|\bto\b)\s*(\d[\d.,]*)", re.I
+)
 _NUM_RE = re.compile(r"\d+(?:[.,]\d+)*")
-_CURRENCY_FOREIGN = re.compile(r"(\bs\$\s*|\bsgd\b|\busd\b|\$)")
+_CURRENCY_FOREIGN = re.compile(
+    r"(\bs\$\s*|\bsgd\b|\busd\b|\$|€|£|\beur\b|\bgbp\b|\brm\b|\bmyr\b|₹|\binr\b|\baud\b|\bcad\b)"
+)
 _CURRENCY_IDR = re.compile(r"\b(rp\.?|idr)\b")
-_PERIOD_YEAR = re.compile(r"(per\s*tahun|/\s*tahun|/\s*thn|per\s*annum|per\s*year|annual|yearly|a\s*year)")
+_PERIOD_YEAR = re.compile(
+    r"(per\s*tahun|/\s*tahun|/\s*thn|per\s*annum|per\s*year|/\s*year|/\s*yr|a\s*year"
+    r"|(?:annual|yearly)\s+(?:salary|pay|compensation|package|income))"
+)
 _PERIOD_MONTH = re.compile(r"(per\s*bulan|/\s*bulan|/\s*bln|monthly|per\s*month|a\s*month)")
 
 
@@ -624,16 +641,21 @@ def parse_salary_idr(text: str) -> tuple[int, int] | None:
             except (InvalidOperation, ValueError, KeyError):
                 return None
         else:
-            nums = _NUM_RE.findall(s)
-            if not nums:
-                return None
+            # tanpa satuan/currency: butuh angka besar khas gaji; "2024-2025" bukan gaji
+            pm = _PLAIN_RANGE_RE.search(s)
             try:
-                vals = [int(_to_decimal(n, 1)) for n in nums[:2]]
+                if pm:
+                    low = int(_to_decimal(pm.group(1), 1))
+                    high = int(_to_decimal(pm.group(2), 1))
+                else:
+                    nm = _NUM_RE.search(s)
+                    if not nm:
+                        return None
+                    low = high = int(_to_decimal(nm.group(0), 1))
             except (InvalidOperation, ValueError):
                 return None
-            low = high = vals[0] if len(vals) == 1 else max(vals)
-            if len(vals) == 2:
-                low = min(vals)
+            if low < 100_000:
+                return None
     if low is None or high is None or low <= 0 or high < low:
         return None
     if _PERIOD_YEAR.search(s) and not _PERIOD_MONTH.search(s):
@@ -682,7 +704,7 @@ def validate_setup_details(profile: dict | None, screen: dict | None,
     for field in ("nama", "email", "telepon"):
         val = str(profile.get(field) or "").strip()
         if not val:
-            problems.append(("placeholder", f"profile.yaml: '{field}' belum diisi"))
+            problems.append(("config", f"profile.yaml: '{field}' belum diisi"))
         elif is_placeholder(val):
             problems.append(("placeholder", f"profile.yaml: '{field}' masih placeholder ({val!r})"))
     for field in ("target_roles", "skills", "tahun_pengalaman", "level"):
@@ -695,7 +717,7 @@ def validate_setup_details(profile: dict | None, screen: dict | None,
     for key in ("expected_salary_text", "years_experience_text", "qualification_text"):
         val = str(screen.get(key) or "").strip()
         if not val:
-            problems.append(("placeholder", f"screening.yaml: '{key}' belum diisi"))
+            problems.append(("config", f"screening.yaml: '{key}' belum diisi"))
         elif is_placeholder(val):
             problems.append(("placeholder", f"screening.yaml: '{key}' masih placeholder ({val!r})"))
 
@@ -719,14 +741,24 @@ def validate_setup_details(profile: dict | None, screen: dict | None,
             if not isinstance(rule, dict) or not isinstance(rule.get("match"), str) or "value" not in rule:
                 problems.append(("config", f"screening.yaml: rules[{i}] harus punya 'match' (string) dan 'value'"))
                 continue
-            try:
-                re.compile(rule["match"], re.I)
-            except re.error as exc:
-                problems.append(("config", f"screening.yaml: regex rules[{i}] tidak valid: {exc}"))
+            if not rule["match"].strip():
+                problems.append(("config", f"screening.yaml: rules[{i}] 'match' kosong (akan cocok ke semua)"))
+            else:
+                try:
+                    re.compile(rule["match"], re.I)
+                except re.error as exc:
+                    problems.append(("config", f"screening.yaml: regex rules[{i}] tidak valid: {exc}"))
             if is_placeholder(str(rule.get("value") or "")):
                 problems.append(("placeholder", f"screening.yaml: rules[{i}] value masih placeholder: "
                                                 f"{str(rule.get('value'))[:60]!r}"))
-    for i, pat in enumerate(screen.get("blocked_topics") or []):
+    blocked = screen.get("blocked_topics")
+    if blocked is not None and not isinstance(blocked, (list, tuple)):
+        problems.append(("config", "screening.yaml: 'blocked_topics' harus berupa list"))
+        blocked = []
+    for i, pat in enumerate(blocked or []):
+        if not str(pat).strip():
+            problems.append(("config", f"screening.yaml: blocked_topics[{i}] kosong (akan memblokir semua)"))
+            continue
         try:
             re.compile(str(pat), re.I)
         except re.error as exc:

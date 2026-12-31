@@ -6,6 +6,8 @@ import os
 import stat
 from datetime import datetime, timezone
 
+import pytest
+
 import apply_linkedin as li
 import core
 import discover as disc
@@ -97,6 +99,7 @@ def test_himalayas_location_filter(monkeypatch):
     assert ids_all == ids
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits")
 def test_write_private_does_not_chmod_existing_shared_parent(tmp_path):
     shared = tmp_path / "shared"
     shared.mkdir()

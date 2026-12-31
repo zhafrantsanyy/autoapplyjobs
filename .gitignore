@@ -51,3 +51,7 @@ Thumbs.db
 /dist/
 /build-licenses.txt
 *.spec
+
+# cache dev
+.pytest_cache/
+.ruff_cache/

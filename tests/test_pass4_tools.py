@@ -51,6 +51,59 @@ def _quick_answers() -> dict:
     }
 
 
+PROFILE_FIXTURE = """# PROFIL PELAMAR
+nama: "Nama Lengkap Kamu"
+email: "emailkamu@gmail.com"
+telepon: "+62 8xx xxxx xxxx"
+cv_dir: "cv"
+# Posisi yang kamu incar
+target_roles:
+  - ai automation
+  - seo specialist
+tahun_pengalaman: 2
+level: "mid"
+skills:
+  - python
+  - sql
+lokasi_diterima:
+  - jakarta
+  - remote
+gaji_minimum: 0
+dealbreaker:
+  - "intern"
+"""
+
+SCREEN_FIXTURE = """default_action: stop
+positive_fallback: false
+expected_salary_text: "Rp 10 million"
+years_experience_text: "2 years"
+qualification_text: "Bachelor Degree (S1)"
+rules:
+  - match: "^headline$|linkedin headline"
+    value: "GANTI: headline LinkedIn kamu (mis. Digital Marketing & AI Operations)"
+  - match: "^summary$|profile summary"
+    value: "GANTI: ringkasan profil 2-3 kalimat — pengalaman, keahlian utama, domisili, dan ketersediaan kerja."
+  - match: "linkedin url"
+    value: "https://www.linkedin.com/in/USERNAME"
+  - match: "github url"
+    value: "https://github.com/USERNAME"
+  - match: "portfolio url"
+    value: "https://example.com"
+  - match: "describe your relevant experience"
+    value: "GANTI: satu kalimat tentang pengalaman paling relevan kamu."
+  - match: "^school"
+    value: "NAMA UNIVERSITASMU"
+  - match: "current company"
+    value: "NAMA PERUSAHAAN SEKARANG"
+  - match: "current title"
+    value: "JABATAN SEKARANG"
+  - match: "current location"
+    value: "Jakarta, Indonesia"
+  - match: "current salary"
+    value: "IDR 10000000 per month"
+"""
+
+
 def test_quickstart_apply_answers_clears_all_placeholders():
     profile_text = (core.TEMPLATE_DIR / "profile.yaml").read_text(encoding="utf-8")
     screen_text = (core.TEMPLATE_DIR / "screening.yaml").read_text(encoding="utf-8")
@@ -68,6 +121,7 @@ def test_quickstart_apply_answers_clears_all_placeholders():
     assert p["gaji_minimum"] == 7000000
     # komentar lain di profile tetap ada
     assert "PROFIL PELAMAR" in new_p
+    assert "Posisi yang kamu incar" in new_p
 
     assert s["expected_salary_text"] == "Rp 12.000.000"
     assert s["years_experience_text"] == "3 years"
@@ -96,6 +150,19 @@ def test_quickstart_scalar_and_list_helpers():
     parsed = yaml.safe_load(out3)
     assert parsed["daftar"] == ["x", "y z"]
     assert parsed["bar"] == 1
+    # list dengan komentar di dalam blok & flow list
+    src = "daftar:\n  - a\n  # komentar\n  - b\nbar: 1\n"
+    out4 = quickstart._replace_list(src, "daftar", ["c"])
+    assert yaml.safe_load(out4)["daftar"] == ["c"]
+    src2 = "daftar: [a, b]  # flow\nbar: 1\n"
+    out5 = quickstart._replace_list(src2, "daftar", ["d", "e"])
+    assert yaml.safe_load(out5)["daftar"] == ["d", "e"]
+    # nilai dengan # (mis. C#) tidak boleh menghasilkan duplikat key
+    out6 = quickstart._replace_scalar("skill: \"lama\"\n", "skill", "C#")
+    assert yaml.safe_load(out6) == {"skill": "C#"}
+    # angka format Indonesia untuk gaji minimum
+    p2 = quickstart.fill_profile_text("gaji_minimum: 0\n", {"salary_min_idr": "7.000.000"})
+    assert yaml.safe_load(p2)["gaji_minimum"] == 7000000
 
 
 def test_tailor_analyze_matched_gaps_and_report():
@@ -161,6 +228,9 @@ def test_notify_message_and_send(monkeypatch):
 
     class Resp:
         status_code = 200
+
+        def json(self):
+            return {"ok": True}
 
     def fake_post(url, json=None, timeout=10):
         captured["url"] = url

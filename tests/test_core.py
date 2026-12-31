@@ -5,6 +5,8 @@ import os
 import sqlite3
 import stat
 
+import pytest
+
 import core
 
 
@@ -156,6 +158,7 @@ def test_validate_setup_detects_placeholders_and_clean_passes():
     assert "tidak boleh negatif" in joined2
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits")
 def test_write_private_permissions(tmp_path):
     p = tmp_path / "sub" / "token.json"
     core.write_private(p, '{"x":1}')

@@ -19,10 +19,12 @@ import core
 def db_report(conn, cfg: dict | None = None) -> dict:
     cfg = cfg if cfg is not None else core.load_config()
     jobs = conn.execute(
-        "SELECT portal, status, COUNT(*) AS n FROM jobs GROUP BY portal, status"
+        "SELECT COALESCE(portal,'') AS portal, COALESCE(status,'') AS status, COUNT(*) AS n"
+        " FROM jobs GROUP BY 1, 2"
     ).fetchall()
     apps = conn.execute(
-        "SELECT portal, result, COUNT(*) AS n FROM applications GROUP BY portal, result"
+        "SELECT COALESCE(portal,'') AS portal, COALESCE(result,'') AS result, COUNT(*) AS n"
+        " FROM applications GROUP BY 1, 2"
     ).fetchall()
     top = conn.execute(
         "SELECT portal, job_id, title, company, score, cv_id FROM jobs"
@@ -53,9 +55,13 @@ def question_stats(path, limit: int = 10) -> list[tuple[str, str, int]]:
     """Hitung pertanyaan yang unresolved/blocked/error paling sering muncul."""
     counts: Counter[tuple[str, str]] = Counter()
     p = Path(path)
-    if not p.exists():
+    if not p.is_file():
         return []
-    for line in p.read_text(encoding="utf-8", errors="ignore").splitlines():
+    try:
+        content = p.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return []
+    for line in content.splitlines():
         try:
             rec = json.loads(line)
         except ValueError:
@@ -74,8 +80,10 @@ def main() -> int:
     args = ap.parse_args()
 
     conn = core.connect()
-    data = db_report(conn)
-    conn.close()
+    try:
+        data = db_report(conn)
+    finally:
+        conn.close()
 
     if args.json:
         print(json.dumps(data, indent=2, ensure_ascii=False))

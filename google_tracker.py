@@ -81,7 +81,7 @@ def main() -> None:
         link = tracker.hyperlink_formula(url or "")
         values.append([
             i, tracker.wkt(at), tracker.safe_text(portal), tracker.safe_text(company),
-            tracker.safe_text(title), tracker.safe_text(loc), score, tracker.safe_text(cv),
+            tracker.safe_text(title), tracker.safe_text(loc), tracker.safe_text(score), tracker.safe_text(cv),
             tracker.safe_text(tracker.TAMPIL.get(result, result)),
             tracker.safe_text(tracker.TAHAP.get(result, "-")), link, "",
         ])

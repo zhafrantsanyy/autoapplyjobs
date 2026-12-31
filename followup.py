@@ -23,6 +23,8 @@ def due_followups(rows, days: int = 7, now: datetime | None = None) -> list[dict
     """Filter baris applications (portal, job_id, applied_at, title, company, url)
     yang berstatus submitted dan umurnya >= days."""
     now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
     out: list[dict] = []
     for r in rows:
         applied = r[2] if not isinstance(r, dict) else r.get("applied_at")
@@ -46,10 +48,11 @@ def due_followups(rows, days: int = 7, now: datetime | None = None) -> list[dict
 
 
 def template(row: dict, lang: str = "id") -> str:
-    title = row.get("title") or "posisi yang saya lamar"
-    company = row.get("company") or "perusahaan Anda"
+    is_en = str(lang).lower().startswith("en")
+    title = row.get("title") or ("the position I applied for" if is_en else "posisi yang saya lamar")
+    company = row.get("company") or ("your company" if is_en else "perusahaan Anda")
     days = row.get("days_since_applied") or 0
-    if str(lang).lower().startswith("en"):
+    if is_en:
         return (
             f"Subject: Follow-up — {title}\n\n"
             f"Dear {company} Hiring Team,\n\n"
@@ -78,6 +81,8 @@ def main() -> int:
     ap.add_argument("--save", action="store_true", help="simpan template ke out/followups/")
     args = ap.parse_args()
 
+    if args.limit < 1:
+        ap.error("--limit harus >= 1")
     days = max(MIN_DAYS_FLOOR, args.days)
     conn = core.connect()
     rows = conn.execute(
@@ -86,13 +91,14 @@ def main() -> int:
         " WHERE a.result='submitted' ORDER BY a.applied_at"
     ).fetchall()
     due = due_followups(rows, days=days)[: args.limit]
+    conn.close()
     if not due:
         print(f"Belum ada lamaran terkirim yang berumur >= {days} hari.")
         return 0
 
     print(f"{len(due)} lamaran bisa di-follow-up (>= {days} hari tanpa update):")
     for r in due:
-        print(f"  [{r['days_since_applied']}h] {r['portal']} | {(r['title'] or '')[:44]} — "
+        print(f"  [{r['days_since_applied']}d] {r['portal']} | {(r['title'] or '')[:44]} — "
               f"{(r['company'] or '')[:26]} | {r['applied_at']}")
 
     out_dir = core.OUT / "followups"
@@ -101,11 +107,11 @@ def main() -> int:
         print("\n" + "-" * 60)
         print(body[:600])
         if args.save:
-            out_dir.mkdir(parents=True, exist_ok=True)
+            out_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            safe_portal = re.sub(r"[^\w.-]+", "_", str(r["portal"]))
             safe_jid = re.sub(r"[^\w.-]+", "_", str(r["job_id"]))
-            fn = out_dir / f"{r['portal']}-{safe_jid}.md"
-            fn.write_text(body + "\n", encoding="utf-8")
-            core.harden_file(fn)
+            fn = out_dir / f"{safe_portal}-{safe_jid}.md"
+            core.write_private(fn, body + "\n")
     if args.save:
         print(f"\nTemplate disimpan di {out_dir}")
     print("\nCatatan: follow-up pengingat, bukan jaminan mempercepat respons. "

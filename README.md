@@ -348,7 +348,7 @@ Pastikan jendela Chrome dari `start-chrome.bat` masih terbuka dan sudah login.
 Double-click **`jalan.bat`**. Urutannya:
 
 1. `jobstreet_cdp.py` — cari lowongan JobStreet
-2. `discover.py -p linkedin` — cari lowongan LinkedIn
+2. `discover.py` — cari lowongan dari semua portal di `config.yaml` (default LinkedIn)
 3. `enrich.py` — ambil deskripsi lowongan LinkedIn
 4. `score.py --rescore` — nilai awal & pilih CV terbaik
 5. `jobstreet_detail.py` — ambil deskripsi lowongan JobStreet
@@ -358,6 +358,7 @@ Double-click **`jalan.bat`**. Urutannya:
 9. `apply_linkedin.py --probe` — cek lowongan LinkedIn yang punya tombol Easy Apply
 10. `apply_linkedin.py --queue` — isi formulir Easy Apply **sampai halaman Review** (belum dikirim)
 11. `apply_linkedin.py --list` — lihat daftar yang menunggu persetujuanmu
+12. `notify.py` — (opsional) kirim ringkasan ke Telegram; tanpa env hanya cetak
 
 `jalan.bat` berhenti dan memberi pesan kalau ada langkah yang gagal (mis. kena
 Cloudflare challenge atau sesi login habis). Data yang sudah tersimpan aman;
@@ -388,7 +389,7 @@ LinkedIn **tidak** dikirim otomatis. Bot menyiapkan sampai halaman Review
 
 ```powershell
 .venv\Scripts\python.exe apply_linkedin.py --list
-.venv\Scripts\python.exe apply_linkedin.py --approve <JOB_ID>
+.venv\Scripts\python.exe apply_linkedin.py --approve JOB_ID
 ```
 
 - `--approve-many ID1,ID2` mengirim beberapa sekaligus dengan jeda acak (`--min-gap`/`--max-gap`,
@@ -451,12 +452,16 @@ Windows Task Scheduler, jalankan sekali di PowerShell (ganti path):
 
 ```powershell
 $folder = "$env:USERPROFILE\autoapply"
-$action = New-ScheduledTaskAction -Execute "$folder\jalan.bat" -WorkingDirectory $folder
+$action = New-ScheduledTaskAction -Execute "cmd.exe" `
+  -Argument "/c set AUTOAPPLY_NO_PAUSE=1&& \"$folder\jalan.bat\"" `
+  -WorkingDirectory $folder
 $trigger = New-ScheduledTaskTrigger -Daily -At 9am
 Register-ScheduledTask -TaskName "AutoApplyHarian" -Action $action -Trigger $trigger -Force
 ```
 
 Syaratnya: laptop menyala jam 9 dan Chrome bot sudah terbuka + login.
+`AUTOAPPLY_NO_PAUSE=1` membuat `jalan.bat` tidak berhenti di `pause` saat
+dijalankan otomatis oleh Task Scheduler.
 
 ---
 
@@ -589,6 +594,9 @@ mencatatnya walau sebenarnya gagal.
   formulir pihak ketiga. Bot berhenti sendiri kalau formulir pindah ke situs lain
   (`external_site`) — itu tanda harus dilamar manual. Waspadai juga lowongan
   yang meminta biaya pendaftaran / kontak hanya via WhatsApp/Telegram.
+- Privasi Windows: izin file 0600/0700 hanya berlaku penuh di macOS/Linux.
+  Di Windows, lindungi folder project dengan akun Windows pribadi + BitLocker
+  (atau atur ACL manual), karena `chmod` di Windows tidak membatasi user lain.
 - File CV, `profile.yaml`, `screening.yaml`, token Google, dan database ada di
   laptop kamu saja dan sudah di-gitignore. Yang ikut Git hanya contoh kosong di
   `templates/`. **Jangan mengirim folder yang sudah kamu pakai ke orang lain**: isinya
@@ -627,7 +635,7 @@ Catatan:
 ## 16. Test & development
 
 ```powershell
-.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-dev.txt
 .venv\Scripts\python.exe -m pytest -q      # tanpa internet; tes alur browser butuh Chrome
 .venv\Scripts\python.exe -m ruff check .   # lint
 ```

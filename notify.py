@@ -42,7 +42,7 @@ def build_message(rep: dict, questions: list[tuple[str, str, int]] | None = None
     if top:
         lines.append("Top lowongan siap dilamar:")
         for j in top[:5]:
-            lines.append(f"- [{(j.get('score') or 0):.0f}] {(j.get('title') or '')[:60]}"
+            lines.append(f"- [{float(j.get('score') or 0):.0f}] {(j.get('title') or '')[:60]}"
                          f" — {(j.get('company') or '')[:30]} ({j.get('portal')})")
     if questions:
         lines.append("Perlu aturan/cek (pertanyaan macet):")
@@ -57,8 +57,8 @@ def build_message(rep: dict, questions: list[tuple[str, str, int]] | None = None
 def send_telegram(text: str, token: str | None = None, chat_id: str | None = None,
                   timeout: int = 10) -> bool:
     """Kirim pesan; return False bila env tidak ada / gagal (tidak pernah raise)."""
-    token = token or os.environ.get("TELEGRAM_BOT_TOKEN", "")
-    chat_id = chat_id or os.environ.get("TELEGRAM_CHAT_ID", "")
+    token = (token or os.environ.get("TELEGRAM_BOT_TOKEN", "")).strip()
+    chat_id = (chat_id or os.environ.get("TELEGRAM_CHAT_ID", "")).strip()
     if not token or not chat_id:
         return False
     try:
@@ -67,7 +67,13 @@ def send_telegram(text: str, token: str | None = None, chat_id: str | None = Non
             json={"chat_id": chat_id, "text": text[:MAX_LEN]},
             timeout=timeout,
         )
-        return r.status_code == 200
+        if r.status_code != 200:
+            return False
+        try:
+            payload = r.json()
+        except ValueError:
+            return True
+        return bool(payload.get("ok", True))
     except Exception:  # noqa: BLE001
         return False
 
@@ -78,16 +84,24 @@ def main() -> int:
     ap.add_argument("--questions", type=int, default=5)
     args = ap.parse_args()
 
-    conn = core.connect()
-    rep = report.db_report(conn)
-    conn.close()
-    stats = report.question_stats(core.OUT / "questions.jsonl", args.questions) if args.questions else []
-    msg = build_message(rep, stats)
+    try:
+        conn = core.connect()
+        try:
+            rep = report.db_report(conn)
+        finally:
+            conn.close()
+        stats = report.question_stats(core.OUT / "questions.jsonl", args.questions) if args.questions else []
+        msg = build_message(rep, stats)
+    except Exception as exc:  # noqa: BLE001
+        print(f"notify dilewati (gagal menyusun ringkasan: {str(exc)[:80]})")
+        return 0
 
-    if args.dry_run or not os.environ.get("TELEGRAM_BOT_TOKEN"):
+    have_env = bool(os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+                    and os.environ.get("TELEGRAM_CHAT_ID", "").strip())
+    if args.dry_run or not have_env:
         print(msg)
         if not args.dry_run:
-            print("\n(Telegram dilewati: TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID belum di-set)")
+            print("\n(Telegram dilewati: TELEGRAM_BOT_TOKEN & TELEGRAM_CHAT_ID harus di-set)")
         return 0
 
     ok = send_telegram(msg)

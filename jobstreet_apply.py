@@ -844,8 +844,11 @@ def main() -> int:
             log("\nSTOP: ada pertanyaan yang tidak bisa dijawab dari aturan. Tidak dilanjutkan.")
             log(f"screenshot: {info.get('shot', '')}")
             return 2
-        log("\nsiap submit. jalankan dengan --submit untuk mengirim.")
-        return 0 if info.get("result") == "ready" else 1
+        if info.get("result") == "ready":
+            log("\nsiap submit. jalankan dengan --submit untuk mengirim.")
+            return 0
+        log(f"\nbelum siap submit: {info.get('result')}")
+        return 1
 
     core.record_application(conn, portal, job_id, row["cv_id"], str(letter_file),
                             info.get("result", "unknown"), info.get("shot", ""))
