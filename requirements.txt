@@ -2,7 +2,7 @@
 playwright>=1.40
 requests>=2.31,<3
 PyYAML>=6.0,<7
-PyMuPDF>=1.24
+pypdfium2>=4.30        # bukan PyMuPDF: lisensi AGPL-nya mewajibkan kode aplikasi dibuka saat dibagikan
 openpyxl>=3.1
 python-docx>=1.1
 # opsional: hanya untuk google_tracker.py / google_auth.py (tracker Google Sheets)

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 
 import core
 import cv_index
@@ -78,3 +79,13 @@ def test_scan_skips_readme_and_forgets_deleted_files(tmp_path, monkeypatch):
     (tmp_path / "cv-a.txt").unlink()
     assert cv_index.main() == 0
     assert keys() == ["cv-b.txt"]
+
+
+def test_extract_text_pdf(tmp_path):
+    smoke = (Path(__file__).parent.parent / "packaging" / "smoke_test.py").read_text(encoding="utf-8")
+    ns: dict = {}
+    exec(smoke[smoke.index("def pdf("):smoke.index("def is_down(")], ns)  # noqa: S102  # PDF kecil yang sama dengan uji installer
+    p = tmp_path / "cv.pdf"
+    p.write_bytes(ns["pdf"]("Pemasangan infus untuk pasien rawat inap"))
+    text = cv_index.extract_text(p)
+    assert text.count("Pemasangan infus untuk pasien rawat inap") == 8 and "\r" not in text

@@ -60,10 +60,15 @@ ROLE_VOCAB = [
 def extract_text(path: Path) -> str:
     suffix = path.suffix.lower()
     if suffix == ".pdf":
-        import pymupdf  # type: ignore
+        import pypdfium2  # type: ignore
 
-        with pymupdf.open(path) as doc:
-            return "\n".join(page.get_text() for page in doc)
+        doc = pypdfium2.PdfDocument(path)
+        try:
+            text = "\n".join(page.get_textpage().get_text_range() for page in doc)
+        finally:
+            doc.close()
+        # PDFium menandai kata yang terpotong di ujung baris dengan U+FFFE / U+0002
+        return re.sub("[\ufffe\x02]", "-", text.replace("\r\n", "\n"))
     if suffix in {".txt", ".md"}:
         return path.read_text(encoding="utf-8", errors="ignore")
     if suffix == ".docx":
