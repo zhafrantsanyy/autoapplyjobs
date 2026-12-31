@@ -1,7 +1,9 @@
-name: Aplikasi Windows
+name: Aplikasi Windows dan Mac
 
-# Membangun installer, memasangnya, lalu mengujinya di Windows.
+# Membangun installer, memasangnya, lalu mengujinya di sistem aslinya.
 # Rilis: push tag v1.2.3 → installer muncul di halaman Releases.
+# Mac tidak dibangun di setiap pull request karena menit runner Mac jauh lebih mahal;
+# jalankan manual lewat "Run workflow" pada branch yang ingin diuji.
 on:
   pull_request:
   workflow_dispatch:
@@ -50,17 +52,66 @@ jobs:
           path: dist/AutoApply-Setup.exe
           if-no-files-found: error
 
+  mac:
+    if: github.event_name != 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-latest, name: AppleSilicon, arch: arm64 }
+          - { runner: macos-15-intel, name: Intel, arch: x86_64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install dependencies
+        # --prefer-binary: rilis baru beberapa library (mis. PyMuPDF) tidak lagi punya paket jadi
+        # untuk Mac Intel; pakai versi terakhir yang punya, jangan mengompilasi sendiri
+        run: pip install --prefer-binary -r requirements.txt -r requirements-dev.txt "pyinstaller>=6.10" pillow
+      - name: Tes dashboard di Mac
+        run: pytest -q tests/test_dashboard.py tests/test_general_professions.py
+      - name: Bangun aplikasi
+        run: |
+          python packaging/build.py
+          file dist/AutoApply.app/Contents/MacOS/AutoApply | grep ${{ matrix.arch }}
+          codesign --verify --deep --strict dist/AutoApply.app
+      - name: Bangun DMG
+        run: |
+          mkdir dmg
+          cp -R dist/AutoApply.app dmg/
+          cp "packaging/BACA DULU (Mac).txt" dmg/
+          ln -s /Applications dmg/Applications
+          for i in 1 2 3; do
+            hdiutil create -volname AutoApply -srcfolder dmg -ov -format UDZO "dist/AutoApply-Mac-${{ matrix.name }}.dmg" && break
+            sleep 10     # "Resource busy" sesekali terjadi di runner
+          done
+      - name: Pasang dan uji seperti pengguna baru
+        run: |
+          hdiutil attach "dist/AutoApply-Mac-${{ matrix.name }}.dmg" -mountpoint /tmp/dmg -nobrowse
+          cp -R /tmp/dmg/AutoApply.app /Applications/
+          hdiutil detach /tmp/dmg
+          python packaging/smoke_test.py /Applications/AutoApply.app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AutoApply-Mac-${{ matrix.name }}
+          path: dist/AutoApply-Mac-${{ matrix.name }}.dmg
+          if-no-files-found: error
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, mac]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: AutoApply-Setup
+          merge-multiple: true
       - name: Buat rilis
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" AutoApply-Setup.exe --repo "$GITHUB_REPOSITORY" --title "AutoApply $GITHUB_REF_NAME" --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" AutoApply-Setup.exe AutoApply-Mac-*.dmg --repo "$GITHUB_REPOSITORY" --title "AutoApply $GITHUB_REF_NAME" --generate-notes

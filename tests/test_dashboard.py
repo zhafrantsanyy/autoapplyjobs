@@ -546,3 +546,25 @@ def test_open_chrome_without_chrome_explains(monkeypatch):
     monkeypatch.setattr(dashboard, "chrome_path", lambda: None)
     with pytest.raises(dashboard.ApiError, match="Chrome tidak ditemukan"):
         dashboard.open_chrome()
+
+
+def test_http_quit_stops_server(home):
+    srv = dashboard.Server(0)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    assert req(srv, "POST", "/api/quit", {})[0] == 403
+    assert t.is_alive()
+    assert post(srv, "/api/quit", {})[0] == 200
+    t.join(5)
+    srv.server_close()
+    assert not t.is_alive()
+
+
+def test_mac_app_opens_running_dashboard_instead_of_second_server(monkeypatch):
+    import autoapply_app
+    opened = []
+    monkeypatch.setattr(dashboard, "running_url", lambda: "http://127.0.0.1:8766")
+    monkeypatch.setattr(autoapply_app.subprocess, "Popen", lambda *a, **k: pytest.fail("server kedua"))
+    monkeypatch.setattr(autoapply_app.webbrowser, "open", opened.append)
+    assert autoapply_app.launch_in_background() == 0
+    assert opened == ["http://127.0.0.1:8766"]

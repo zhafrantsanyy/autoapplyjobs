@@ -29,6 +29,8 @@ def _user_dir() -> Path:
     supaya pembaruan tidak menghapusnya."""
     if os.environ.get("AUTOAPPLY_HOME"):
         return Path(os.environ["AUTOAPPLY_HOME"]).resolve()
+    if FROZEN and sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "AutoApply"
     if FROZEN:
         return Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "AutoApply"
     return APP_DIR
