@@ -59,6 +59,28 @@ def set_stage(conn, portal: str, job_id: str, stage: str) -> None:
                      (core.now_iso(), portal, job_id))
 
 
+def advance_stage(conn, portal: str, job_id: str, stage: str) -> bool:
+    """Seperti set_stage, tapi tidak pernah mundur (kabar otomatis, mis. dari email).
+
+    Balasan biasa yang datang setelah wawancara tidak boleh menghapus catatan wawancaranya.
+    Return False bila tahap sekarang sudah sama atau lebih jauh.
+    """
+    row = conn.execute(f"SELECT {STAGE_COLS_SQL} FROM outcomes o WHERE o.portal=? AND o.job_id=?",
+                       (portal, job_id)).fetchone()
+    now = current(row) if row is not None else ""
+    order = list(STAGES)
+    if now == "ghosted":                # ada kabar lagi: bukan ghosted
+        conn.execute("UPDATE outcomes SET ghosted_at=NULL WHERE portal=? AND job_id=?", (portal, job_id))
+        row = conn.execute(f"SELECT {STAGE_COLS_SQL} FROM outcomes o WHERE o.portal=? AND o.job_id=?",
+                           (portal, job_id)).fetchone()
+        now = current(row)
+    same = now in INTERVIEW_STAGES and stage in INTERVIEW_STAGES
+    if now and (same or order.index(stage) <= order.index(now)):
+        return False
+    set_stage(conn, portal, job_id, stage)
+    return True
+
+
 def set_crm(conn, portal: str, job_id: str, *, notes: str | None = None, recruiter: str | None = None,
             interview_at_sched: str | None = None, salary_offered: str | None = None) -> None:
     """Simpan catatan CRM, kontak rekruter, jadwal wawancara, dan tawaran gaji."""
@@ -97,8 +119,22 @@ def get_crm(conn, portal: str, job_id: str) -> dict:
 
 
 def _ics_escape(text: str) -> str:
-    return (str(text or "").replace("\\", "\\\\").replace(";", r"\;")
-            .replace(",", r"\,").replace("\r\n", r"\n").replace("\n", r"\n"))
+    text = re.sub(r"\r\n?", "\n", str(text or ""))
+    return (text.replace("\\", "\\\\").replace(";", r"\;")
+            .replace(",", r"\,").replace("\n", r"\n"))
+
+
+def _ics_fold(line: str) -> str:
+    """RFC 5545: baris paling panjang 75 byte, sambungannya diawali spasi."""
+    out, size = [], 0
+    for ch in line:
+        n = len(ch.encode("utf-8"))
+        if size + n > 75:
+            out.append("\r\n ")
+            size = 1
+        out.append(ch)
+        size += n
+    return "".join(out)
 
 
 def build_ics(job: dict, crm: dict, duration_minutes: int = 60) -> str:
@@ -144,7 +180,7 @@ def build_ics(job: dict, crm: dict, duration_minutes: int = 60) -> str:
         "END:VCALENDAR",
         "",
     ]
-    return "\r\n".join(lines)
+    return "\r\n".join(_ics_fold(line) for line in lines)
 
 
 def add_followup(conn, portal: str, job_id: str) -> None:
@@ -172,7 +208,7 @@ def stats(conn) -> dict:
             g = out.setdefault(r[key] or "", {"name": r[key] or "", "sent": 0, "answered": 0,
                                               "interview": 0, "rejected": 0})
             g["sent"] += 1
-            g["answered"] += bool(current(r))
+            g["answered"] += any(bool(_row_has(r, f"{s}_at")) for s in STAGES if s != "ghosted")
             g["interview"] += any(bool(_row_has(r, f"{s}_at")) for s in INTERVIEW_STAGES)
             g["rejected"] += bool(_row_has(r, "rejected_at"))
         return sorted(out.values(), key=lambda g: (-g["answered"] / g["sent"], -g["sent"], g["name"]))

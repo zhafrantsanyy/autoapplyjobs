@@ -390,7 +390,7 @@ async function openJob(p, id, refresh) {
 // ------------------------------------------------------------ lamaran
 const APP_TABS = [["tindakan", "Perlu tindakan", "actions"], ["terkirim", "Terkirim", "submitted"], ["kanban", "Kanban", "kanban"], ["followup", "Waktunya follow up", "followup"], ["balasan", "Balasan", "outcomes"], ["gagal", "Gagal", "failed"], ["semua", "Semua", ""]];
 const HINT = {
-  queued: "Formulir sudah terisi. Cek screenshot, lalu kirim. Tab Chrome-nya sudah tertutup? Klik Siapkan ulang.",
+  queued: "Formulir sudah terisi. Cek screenshot, lalu kirim. Untuk Glints, Dealls, dan Kalibrr, kirim sendiri di tab Chrome-nya lalu klik Sudah saya lamar. Tab-nya sudah tertutup? Klik Siapkan ulang.",
   needs_review: "Ada pertanyaan tanpa jawaban, atau tab-nya tertutup. Jawab di menu Pertanyaan, coba ulang, atau isi sendiri.",
   submit_unconfirmed: "Bot sudah menekan kirim tetapi tidak bisa memastikan hasilnya. Cek di situsnya atau pindai email.",
   external_site: "Lamaran di situs perusahaan / portal lain. Bisa dibantu Isi otomatis ATS di Chrome, lalu kamu cek & Submit.",
@@ -466,7 +466,7 @@ function kanbanView(kb) {
 }
 const reload = async () => { await loadOverview(); await render(); };
 const jobAct = (a, action) => act(async () => { toast((await api("/api/job", { portal: a.portal, job_id: a.job_id, action })).message); await reload(); });
-const requeueBtn = (a) => (a.can_requeue ? h("button", { class: "sm", onclick: jobAct(a, "requeue") }, a.portal === "linkedin" ? "Siapkan ulang" : "Antrekan lagi") : null);
+const requeueBtn = (a) => (a.can_requeue ? h("button", { class: "sm", onclick: jobAct(a, "requeue") }, a.portal === "jobstreet" ? "Antrekan lagi" : "Siapkan ulang") : null);
 const titleCell = (a) => h("div", {}, h("button", { class: "link", onclick: act(() => openJob(a.portal, a.job_id, render)) }, a.title),
   h("div", { class: "small muted" }, [a.company, a.location, portal(a.portal), a.score === null ? "" : `skor ${score(a.score)}`].filter(Boolean).join(" · ")));
 function emailSuggestionBox(list) {
@@ -750,13 +750,13 @@ const SETTINGS = {
     const key = (slot) => h("input", { name: "key_" + slot, type: "password", autocomplete: "off", placeholder: a.keys[slot] ? `Tersimpan, berakhiran ${a.keys[slot]}` : "Tempel API key (kosongkan untuk Ollama lokal)" });
     const models = a.models.map((m) => [m.id, m.label + (m.local ? ", lokal gratis" : m.cost === null ? ", langganan / custom" : `, sekitar ${usd(m.cost)} per lowongan`)]);
     const check = (k, on, label, hint) => h("div", { class: "field wide" }, h("label", { class: "check" }, h("input", { type: "checkbox", "data-ai": k, checked: on }), label), h("span", { class: "small muted" }, hint));
-    return [h("div", { class: "notice" }, "Opsional. Mendukung OpenCode, Anthropic, OpenAI, Gemini, Groq, OpenRouter, serta Ollama lokal (100% offline tanpa kirim data CV ke cloud). Nama, email, dan telepon dibuang dulu sebelum dikirim ke provider cloud."),
+    return [h("div", { class: "notice" }, "Opsional. Mendukung OpenCode, Anthropic, OpenAI, Gemini, Groq, OpenRouter, serta Ollama. Dengan Ollama di komputer ini, data tidak keluar dari laptopmu. Dengan penyedia lain, yang dikirim: isi CV (nama, email, dan nomor telepon dibuang dulu), profil, dan iklan lowongan. Untuk saran jawaban, jawaban lamaranmu ikut dikirim, termasuk gaji. DeepSeek di OpenCode butuh region Global, jadi datanya bisa diproses di luar Eropa dan AS, kemungkinan di China."),
       settingsForm("/api/settings/ai", [
-        field("Model utama", select("ai_model", a.model, models)), field("API key model utama", key("utama"), "Disimpan di laptop ini saja. Tidak diperlukan untuk Ollama lokal."),
+        field("Model utama", select("ai_model", a.model, models)), field("API key model utama", key("utama"), "Disimpan di laptop ini saja. Tidak diperlukan untuk Ollama. OpenCode: buat di Console, menu API keys; DeepSeek juga perlu Settings > Privacy > Regions: Global."),
         field("Model cadangan", select("ai_fallback", a.fallback, [["", "Tidak ada"], ...models])), field("API key model cadangan", key("cadangan"), "Dipakai kalau model utama gagal atau jatahnya habis. Harus dari penyedia yang berbeda."),
         field("URL Ollama (jika pakai Ollama Lokal)", txt("ai_ollama_url", a.ollama_url || "http://127.0.0.1:11434")),
         field("Nama model Ollama", txt("ai_ollama_model", a.ollama_model || "llama3.1"), "Contoh: llama3.1, qwen2.5, mistral"),
-        field("URL Custom OpenAI-compatible", txt("ai_custom_url", a.custom_url || ""), "Opsional, mis. LM Studio http://127.0.0.1:1234/v1"),
+        field("URL Custom OpenAI-compatible", txt("ai_custom_url", a.custom_url || ""), "Opsional, mis. LM Studio http://127.0.0.1:1234/v1. Servernya tidak memakai API key? Isi key dengan teks bebas."),
         field("Nama model Custom", txt("ai_custom_model", a.custom_model || "")),
         check("ai_review", a.review, "Nilai kecocokan lowongan", "AI membaca iklan dan CV, lalu nilainya menggantikan skor kata kunci. Saringan lokasi, gaji, dan judul tetap berlaku."),
         check("ai_letters", a.letters, "Tulis surat lamaran", "Surat ini ikut terkirim otomatis di JobStreet. Setiap angka dan kutipan dicocokkan dengan CV; yang tidak cocok memakai surat template. Hasilnya bisa dibaca di menu Lowongan."),
@@ -792,7 +792,7 @@ const SETTINGS = {
         chk("telegram_bot_enabled", t.telegram_bot_enabled, "Aktifkan Bot Telegram 2-Arah (approve LinkedIn & jawab pertanyaan lewat /queue dan /questions)"),
         chk("notify_alerts", t.notify_alerts, "Kirim alert real-time saat kena captcha, sesi login habis, atau ada pertanyaan baru"),
         field("Bot Token Telegram", pwd("telegram_bot_token", t.has_telegram_token, "Dari @BotFather"), t.telegram_token_tail ? `Tersimpan, berakhiran ${t.telegram_token_tail}` : "Disimpan terpisah di secrets/."),
-        field("Chat ID Telegram", txt("telegram_chat_id", t.telegram_chat_id), "Hanya Chat ID ini yang boleh mengontrol bot 2-arah."),
+        field("Chat ID Telegram", txt("telegram_chat_id", t.telegram_chat_id), "Pakai Chat ID pribadimu. Kalau diisi ID grup, grupnya hanya menerima notifikasi dan tidak bisa memberi perintah."),
         chk("notify_discord_enabled", t.notify_discord_enabled, "Aktifkan notifikasi Discord Webhook"),
         field("URL Discord Webhook", pwd("discord_webhook_url", t.has_discord_webhook, "https://discord.com/api/webhooks/..."), "", true),
         chk("notify_email_enabled", t.notify_email_enabled, "Aktifkan ringkasan & alert ke Email (SMTP)"),
@@ -802,14 +802,14 @@ const SETTINGS = {
         field("SMTP App Password", pwd("smtp_password", t.has_smtp_password, "App password SMTP")),
         field("Email Tujuan Alert", txt("smtp_to", t.smtp_to), "Kosong = sama dengan SMTP User", true),
         grp("Sinkronisasi Kabar Lamaran dari Email (Read-Only)"),
-        chk("email_sync_enabled", t.email_sync_enabled, "Aktifkan pemindaian email (hanya membaca, hasil masuk sebagai usulan untuk kamu setujui)"),
-        field("Mode Sync Email", select("email_sync_mode", t.email_sync_mode || "imap", [["imap", "IMAP (Gmail App Password / lainnya)"], ["gmail", "Gmail API (google_auth.py --gmail)"]])),
+        chk("email_sync_enabled", t.email_sync_enabled, "Pindai email otomatis di akhir setiap proses Cari (hanya membaca, hasil masuk sebagai usulan untuk kamu setujui)"),
+        field("Mode Sync Email", select("email_sync_mode", t.email_sync_mode || "imap", [["imap", "IMAP (Gmail App Password / lainnya)"], ["gmail", "Gmail API (hanya dari kode sumber)"]])),
         field("Host IMAP", txt("email_imap_host", t.email_imap_host), "Gmail: imap.gmail.com"),
         field("Port IMAP", num("email_imap_port", t.email_imap_port || 993)),
         field("Email IMAP", txt("email_imap_user", t.email_imap_user)),
         field("App Password IMAP", pwd("email_imap_password", t.has_imap_password, "App password (bukan password utama)")),
         grp("Pemeliharaan (Housekeeping)"),
-        field("Arsipkan lowongan basi setelah (hari)", num("housekeeping_archive_days", t.housekeeping_archive_days || 0), "0 = mati. Contoh: 30 hari."),
+        field("Arsipkan lowongan basi setelah (hari)", num("housekeeping_archive_days", t.housekeeping_archive_days || 0), "Dijalankan di akhir setiap proses Cari. 0 = mati. Contoh: 30 hari."),
         field("Hapus screenshot lama setelah (hari)", num("housekeeping_prune_days", t.housekeeping_prune_days || 0), "0 = mati. Contoh: 14 hari."),
       ], (form) => Object.fromEntries([...form.querySelectorAll("[data-tool]")].map((x) => [x.dataset.tool, x.checked])), render),
       h("hr", { class: "divider" }),

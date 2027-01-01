@@ -7,6 +7,8 @@ Prinsip keamanan:
   kolom standar/screening, lalu BERHENTI sebelum tombol Submit terakhir.
 - Tab Chrome dibiarkan terbuka dan screenshot disimpan ke `out/` supaya pengguna
   memeriksa dan menekan Submit sendiri.
+- Ada portal yang langsung mengirim begitu tombol Lamar diklik (profil sudah lengkap). Itu
+  dikenali dari halamannya dan dicatat apa adanya sebagai terkirim, bukan "siap dicek".
 - Pertanyaan di `blocked_topics` atau tidak cocok `screening.yaml` tidak pernah ditebak.
 
 Pakai:
@@ -20,7 +22,6 @@ from __future__ import annotations
 import argparse
 import re
 import sqlite3
-import time
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
@@ -28,63 +29,47 @@ from playwright.sync_api import sync_playwright
 import ats_autofill
 import core
 import coverletter
+import jobstreet_apply as jsa
 import manual_list
 
 CDP = "http://127.0.0.1:9222"
 SUPPORTED_PORTALS = ("glints", "dealls", "kalibrr")
 
-PORTAL_SELECTORS: dict[str, dict[str, tuple[str, ...]]] = {
-    "glints": {
-        "apply": (
-            "button:has-text('Lamar Cepat')",
-            "button:has-text('Quick Apply')",
-            "button:has-text('Lamar Sekarang')",
-            "button:has-text('Apply Now')",
-            "button:has-text('Lamar')",
-            "button:has-text('Apply')",
-        ),
-        "login_hints": ("/login", "/sign-in", "masuk ke glints", "log in to glints"),
-    },
-    "dealls": {
-        "apply": (
-            "button:has-text('Lamar Sekarang')",
-            "button:has-text('Apply Now')",
-            "button:has-text('Lamar')",
-            "button:has-text('Apply')",
-        ),
-        "login_hints": ("/sign-in", "/login", "masuk ke dealls", "login to continue"),
-    },
-    "kalibrr": {
-        "apply": (
-            "button:has-text('Apply Now')",
-            "button:has-text('Lamar Sekarang')",
-            "a:has-text('Apply Now')",
-            "button:has-text('Apply')",
-        ),
-        "login_hints": ("/login", "/sign-in", "sign in to kalibrr", "log in to kalibrr"),
-    },
+LOGIN_TEXT: dict[str, tuple[str, ...]] = {
+    "glints": ("masuk ke glints", "log in to glints"),
+    "dealls": ("masuk ke dealls", "login to continue"),
+    "kalibrr": ("sign in to kalibrr", "log in to kalibrr"),
 }
+_LOGIN_PATH = re.compile(r"/(login|log-in|signin|sign-in)(?:[/?#]|$)", re.I)
+# teks tombol harus persis: "Lamaran Saya" dan "Apply filter" bukan tombol melamar
+_APPLY_BUTTON = re.compile(
+    r"^\s*(lamar(?: (?:sekarang|cepat|pekerjaan(?: ini)?|lowongan(?: ini)?))?|"
+    r"(?:quick |easy )?apply(?: (?:now|for this job|to this job))?)\s*$", re.I)
+_APPLIED_BUTTON = re.compile(r"^\s*(sudah (?:di)?lamar|telah (?:di)?lamar|lamaran terkirim|applied)\s*$", re.I)
 
 
 def needs_login(portal: str, url: str, body_text: str) -> bool:
     """True bila halaman meminta login sebelum melamar."""
-    hints = PORTAL_SELECTORS.get(portal, {}).get("login_hints", ("/login", "/sign-in"))
-    low_url = (url or "").lower()
     low_body = (body_text or "").lower()[:1500]
-    return any(h in low_url or h in low_body for h in hints)
+    return bool(_LOGIN_PATH.search((url or "").split("?")[0])) or any(h in low_body for h in LOGIN_TEXT.get(portal, ()))
 
 
-def _click_apply(page, portal: str) -> bool:
-    selectors = PORTAL_SELECTORS.get(portal, {}).get("apply", ("button:has-text('Apply')",))
-    for sel in selectors:
+def _buttons(page, pattern: re.Pattern, tags: str = "button:visible, a:visible, [role=button]:visible"):
+    return page.locator(tags).filter(has_text=pattern)
+
+
+def _applied_marks(page) -> int:
+    """Jumlah tombol 'Sudah dilamar'. Tautan tidak dihitung: 'Applied' juga nama menu riwayat."""
+    return _buttons(page, _APPLIED_BUTTON, "button:visible").count()
+
+
+def _click_apply(page) -> bool:
+    for el in _buttons(page, _APPLY_BUTTON).all()[:4]:
         try:
-            loc = page.locator(sel)
-            for i in range(min(loc.count(), 4)):
-                el = loc.nth(i)
-                if el.is_visible() and el.is_enabled():
-                    el.click(timeout=5000)
-                    time.sleep(2.0)
-                    return True
+            if el.is_enabled():
+                el.click(timeout=5000)
+                page.wait_for_timeout(3000)
+                return True
         except Exception:  # noqa: BLE001
             continue
     return False
@@ -102,47 +87,56 @@ def prepare_job(page, portal: str, row, profile: dict, screen: dict, letter: str
     url = manual_list.job_url(row)
     if not url:
         return {"result": "failed", "error": "URL lowongan kosong"}
-    page.goto(url, wait_until="domcontentloaded", timeout=30000)
-    time.sleep(2.5)
-    body = ""
-    try:
-        body = page.inner_text("body")[:2000]
-    except Exception:  # noqa: BLE001
-        pass
-    if needs_login(portal, page.url, body):
-        core.show_tab(page)
-        return {"result": "login_required", "error": f"Login {portal.title()} dulu di Chrome bot"}
+    page.goto(url, wait_until="domcontentloaded", timeout=60000)
+    page.wait_for_timeout(3000)
+    login = {"result": "login_required", "error": f"Login {portal.title()} dulu di Chrome bot, lalu jalankan lagi"}
+    before = jsa.visible_text(page)
+    if jsa.is_challenge(page):
+        return {"result": "challenge", "error": "Kena verifikasi Cloudflare. Selesaikan di tab yang terbuka"}
+    if needs_login(portal, page.url, before):
+        return login
+    marks = _applied_marks(page)
+    if marks and not _buttons(page, _APPLY_BUTTON).count():
+        return {"result": "submitted", "error": "Portal menandai lowongan ini sudah dilamar"}
 
-    clicked = _click_apply(page, portal)
-    if not clicked:
+    url_before, tabs = page.url, len(page.context.pages)
+    if not _click_apply(page):
         return {"result": "external_site", "error": "Tombol Apply tidak ditemukan; cek halaman manual"}
+    if len(page.context.pages) > tabs:          # lamarannya dialihkan ke situs perusahaan
+        page = page.context.pages[-1]
+        page.wait_for_timeout(3000)
 
-    try:
-        body_after = page.inner_text("body")[:2000]
-    except Exception:  # noqa: BLE001
-        body_after = ""
-    if needs_login(portal, page.url, body_after):
-        core.show_tab(page)
-        return {"result": "login_required", "error": f"Sesi {portal.title()} meminta login"}
-
-    cv_path = _resolve_cv(row["cv_id"] or "")
-    fill = ats_autofill.autofill_page(page, profile, screen, cv_path, letter)
+    after = jsa.visible_text(page)
+    if needs_login(portal, page.url, after):
+        return {**login, "page": page}
     safe_id = re.sub(r"[^\w.-]+", "_", str(row["job_id"]))
-    core.ensure_out_dirs()
     shot_path = core.OUT / f"{portal}-prep-{safe_id}.png"
-    try:
-        core.capture(page, shot_path)
-        core.harden_file(shot_path)
-    except Exception:  # noqa: BLE001
-        shot_path = None
-    core.show_tab(page)
-    result = "needs_review" if fill.get("unresolved") else "queued"
+
+    def snapshot() -> str:
+        core.ensure_out_dirs()
+        try:
+            core.capture(page, shot_path)
+            core.harden_file(shot_path)
+        except Exception:  # noqa: BLE001
+            return ""
+        return str(shot_path) if shot_path.exists() else ""
+
+    sent = jsa.sent_messages(after) - jsa.sent_messages(before)
+    if sent or (page.url != url_before and jsa._SENT_URL.search(page.url)) or _applied_marks(page) > marks:
+        return {"result": "submitted", "page": page, "shot": snapshot(),
+                "error": "Portal langsung mengirim lamaran begitu tombol Lamar diklik"}
+
+    fill = ats_autofill.autofill_page(page, profile, screen, _resolve_cv(row["cv_id"] or ""), letter)
+    unresolved = list(fill["unresolved"])
+    if not fill["found"]:
+        unresolved.append("Formulir tidak dikenali, periksa tab-nya")
     return {
-        "result": result,
-        "filled": fill.get("filled", []),
-        "unresolved": fill.get("unresolved", []),
-        "uploaded_cv": fill.get("uploaded_cv", False),
-        "shot": str(shot_path) if shot_path and shot_path.exists() else "",
+        "result": "needs_review" if unresolved else "queued",
+        "filled": fill["filled"],
+        "unresolved": unresolved,
+        "uploaded_cv": fill["uploaded_cv"],
+        "shot": snapshot(),
+        "page": page,
     }
 
 
@@ -184,6 +178,9 @@ def main() -> int:
             if row is None:
                 print("Lowongan tidak ditemukan di DB")
                 return 1
+            if core.has_submitted_or_unconfirmed(conn, portal, jid):
+                print("Lowongan ini sudah tercatat dilamar")
+                return 1
             rows = [row]
         else:
             portal = args.queue
@@ -198,19 +195,12 @@ def main() -> int:
             for row in rows:
                 p_name, jid = row["portal"], row["job_id"]
                 title, company = row["title"] or "", row["company"] or ""
-                skip_reason = core.company_blocked(company, profile)
-                if skip_reason:
-                    skip_reason = f"perusahaan diblokir: {skip_reason}"
-                elif cfg.get("dedup_cross_portal", True) is not False:
-                    dup = core.find_cross_portal_duplicate(conn, p_name, jid, company, title)
-                    if dup:
-                        skip_reason = f"duplikat lintas portal ({dup['portal']}:{dup['job_id']})"
-                if not skip_reason:
-                    skip_reason = core.company_in_cooldown(conn, company, cfg, p_name, jid)
+                skip_reason, permanent = core.company_skip_reason(conn, p_name, jid, company, title, profile, cfg)
                 if skip_reason:
                     print(f"- [{p_name}] {title[:45]}: skip ({skip_reason})")
-                    core.record_application(conn, p_name, jid, row["cv_id"] or "", "", "skipped", skip_reason)
-                    conn.commit()
+                    if permanent:
+                        core.record_application(conn, p_name, jid, row["cv_id"] or "", "", "skipped", skip_reason)
+                        conn.commit()
                     continue
 
                 safe_jid = re.sub(r"[^\w.-]+", "_", jid)
@@ -219,18 +209,31 @@ def main() -> int:
                     letter_file = coverletter.generate(conn, profile, row) or letter_file
                     conn.commit()
                 letter = core.letter_body(letter_file.read_text(encoding="utf-8")) if letter_file.exists() else ""
+                # portal bisa langsung mengirim begitu tombolnya diklik, jadi batas harian tetap berlaku
+                if core.remaining_quota(conn, cfg) <= 0:
+                    print("kuota harian habis, sisanya dilanjutkan besok")
+                    return 0
                 page = core.open_tab(browser)
-                info = prepare_job(page, p_name, row, profile, screen, letter)
-                print(f"- [{p_name}] {title[:45]}: {info['result']} (terisi {len(info.get('filled') or [])} kolom)")
+                try:
+                    info = prepare_job(page, p_name, row, profile, screen, letter)
+                except Exception as exc:  # noqa: BLE001  # satu halaman yang gagal tidak menghentikan antrean
+                    info = {"result": "failed", "error": (str(exc).splitlines() or [""])[0][:150]}
+                result = info["result"]
+                print(f"- [{p_name}] {title[:45]}: {result} (terisi {len(info.get('filled') or [])} kolom)")
                 if info.get("error"):
                     print("   !", info["error"])
-                core.clear_results(conn, p_name, jid)
-                core.record_application(conn, p_name, jid, row["cv_id"] or "",
-                                        str(letter_file) if letter_file.exists() else "",
-                                        info["result"], info.get("shot", ""))
-                conn.commit()
-                if info["result"] == "login_required":
+                for u in (info.get("unresolved") or [])[:10]:
+                    print("   -", u[:100])
+                # tab yang perlu dilihat pengguna dibiarkan terbuka di depan
+                core.show_tab(info.get("page") or page)
+                if result in jsa.SESSION_RESULTS:       # lowongannya tidak bermasalah: dicoba lagi setelah login
                     return 2
+                core.clear_results(conn, p_name, jid, ("queued", "needs_review", *core.RETRYABLE_RESULTS))
+                core.record_application(conn, p_name, jid, row["cv_id"] or "",
+                                        str(letter_file) if letter_file.exists() else "", result, info.get("shot", ""))
+                if result == "submitted":
+                    conn.execute("UPDATE jobs SET status='applied' WHERE portal=? AND job_id=?", (p_name, jid))
+                conn.commit()
     finally:
         conn.close()
     return 0

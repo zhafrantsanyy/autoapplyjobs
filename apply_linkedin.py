@@ -674,20 +674,13 @@ def cmd_queue(browser, conn: sqlite3.Connection, limit: int, min_score: float,
     print(f"kandidat Easy Apply: {len(rows)}")
     for row in rows:
         title = (row["title"] or "")[:45]
-        company = row["company"] or ""
-        skip_reason = core.company_blocked(company, profile)
-        if skip_reason:
-            skip_reason = f"perusahaan diblokir: {skip_reason}"
-        elif cfg.get("dedup_cross_portal", True) is not False:
-            dup = core.find_cross_portal_duplicate(conn, "linkedin", row["job_id"], company, row["title"] or "")
-            if dup:
-                skip_reason = f"duplikat lintas portal ({dup['portal']}:{dup['job_id']})"
-        if not skip_reason:
-            skip_reason = core.company_in_cooldown(conn, company, cfg, "linkedin", row["job_id"])
+        skip_reason, permanent = core.company_skip_reason(
+            conn, "linkedin", row["job_id"], row["company"] or "", row["title"] or "", profile, cfg)
         if skip_reason:
             print(f"- {title}: skip ({skip_reason})")
-            core.record_application(conn, "linkedin", row["job_id"], row["cv_id"], "", "skipped", skip_reason)
-            conn.commit()
+            if permanent:
+                core.record_application(conn, "linkedin", row["job_id"], row["cv_id"], "", "skipped", skip_reason)
+                conn.commit()
             continue
         letter_file = core.COVERLETTER_DIR / f"linkedin-{row['job_id']}.md"
         letter = core.letter_body(letter_file.read_text(encoding="utf-8")) if letter_file.exists() else ""

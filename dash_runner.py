@@ -64,8 +64,9 @@ PIPELINE = (
 CV_SCAN = Step("cv_scan", "Baca file CV", ("cv_index.py", "--scan"))
 DRY_RUN = Step("dry_run", "Uji coba isi 1 formulir tanpa mengirim",
                ("batch_apply.py", "--limit", "1", "--dry-run"), chrome=True)
+EMAIL_SYNC = Step("email_sync", "Pindai email (read-only)", ("email_sync.py", "--scan"), portal="email")
 # langkah yang membaca antrean lowongan sekali di awal lalu mengolahnya
-APPLYING = ("batch_apply", "linkedin_queue", "approve")
+APPLYING = ("batch_apply", "linkedin_queue", "approve", "portal_prepare", "portal_queue")
 # proses terjadwal: menit paling lama menunggu kuota kemarin terbuka (lihat batch_apply.py)
 WAIT_QUOTA = ("--wait-quota", "90")
 
@@ -99,6 +100,23 @@ def _with_portals(steps: tuple[Step, ...], cfg: dict) -> list[Step]:
     return out
 
 
+def _housekeeping(archive_days: int, prune_days: int) -> Step:
+    return Step("housekeeping", "Bersihkan lowongan basi & screenshot lama",
+                ("housekeeping.py", "--archive-stale-days", str(archive_days),
+                 "--prune-screenshots-days", str(prune_days)), portal="housekeeping")
+
+
+def _extras(cfg: dict) -> list[Step]:
+    """Langkah penutup yang diaktifkan di Pengaturan. Gagal di sini tidak menggagalkan lamaran."""
+    out = []
+    if (cfg or {}).get("email_sync_enabled") is True:
+        out.append(EMAIL_SYNC)
+    archive, prune = (core.int_setting(cfg, f"housekeeping_{k}_days") for k in ("archive", "prune"))
+    if archive or prune:
+        out.append(_housekeeping(archive, prune))
+    return out
+
+
 def plan(action: str, cfg: dict, job_id: str = "", unattended: bool = False) -> tuple[str, list[Step]]:
     """Terjemahkan aksi tombol → (judul, langkah). KeyError bila aksi tidak dikenal.
 
@@ -110,10 +128,10 @@ def plan(action: str, cfg: dict, job_id: str = "", unattended: bool = False) -> 
         steps = _with_portals(PIPELINE, cfg)
         if unattended:
             steps = [replace(s, args=s.args + WAIT_QUOTA) if s.id == "batch_apply" else s for s in steps]
-        return "Cari dan lamar", steps
+        return "Cari dan lamar", steps + _extras(cfg)
     if action == "search":
         cut = next(i for i, s in enumerate(PIPELINE) if s.id == "batch_apply")
-        return "Cari saja, tanpa melamar", _with_portals(PIPELINE[:cut], cfg)
+        return "Cari saja, tanpa melamar", _with_portals(PIPELINE[:cut], cfg) + _extras(cfg)
     if action == "approve":
         return f"Kirim lamaran LinkedIn {job_id}", [
             Step("approve", "Kirim lamaran LinkedIn", ("apply_linkedin.py", f"--approve={job_id}"),
@@ -127,26 +145,24 @@ def plan(action: str, cfg: dict, job_id: str = "", unattended: bool = False) -> 
         return f"Auto-fill formulir ATS ({job_id})", [
             Step("ats_autofill", "Isi formulir ATS di Chrome", ("ats_autofill.py", "--job", job_id),
                  chrome=True, stop="any")]
+    # stop="never": portal bisa langsung mengirim begitu tombol Lamar diklik, jadi hasilnya harus sempat dicatat
     if action == "portal_prepare":
         return f"Siapkan lamaran {job_id}", [
             Step("portal_prepare", f"Siapkan lamaran {job_id}", ("apply_portal.py", "--prepare", job_id),
-                 chrome=True, preflight=True, stop="any")]
+                 chrome=True, preflight=True, stop="never")]
     if action == "portal_queue":
         if job_id not in ("glints", "dealls", "kalibrr"):
             raise KeyError(action)
         return f"Siapkan antrean {job_id.title()}", [
             Step("portal_queue", f"Siapkan antrean {job_id.title()}", ("apply_portal.py", "--queue", job_id),
-                 chrome=True, preflight=True, stop="any")]
+                 chrome=True, preflight=True, stop="never")]
     if action == "email_sync":
-        return "Pindai kabar lamaran dari email", [
-            Step("email_sync", "Pindai email (read-only)", ("email_sync.py", "--scan"), stop="any")]
+        return "Pindai kabar lamaran dari email", [EMAIL_SYNC]
     if action == "housekeeping":
-        arch = max(0, int((cfg or {}).get("housekeeping_archive_days") or 30))
-        prune = max(0, int((cfg or {}).get("housekeeping_prune_days") or 14))
+        # diklik sendiri: kalau belum diatur, pakai angka yang disarankan di Pengaturan
         return "Bersihkan lowongan basi & screenshot lama", [
-            Step("housekeeping", "Housekeeping arsip & screenshot",
-                 ("housekeeping.py", "--archive-stale-days", str(arch), "--prune-screenshots-days", str(prune)),
-                 stop="any")]
+            _housekeeping(core.int_setting(cfg, "housekeeping_archive_days") or 30,
+                          core.int_setting(cfg, "housekeeping_prune_days") or 14)]
     single = {s.id: s for s in _with_portals((*PIPELINE, CV_SCAN, DRY_RUN), cfg)}
     step = single[action]
     return step.label, [step]
@@ -246,7 +262,7 @@ class Runner:
             event = "captcha"
         elif "sesi jobstreet habis" in low or "sesi linkedin tidak login" in low or "login_required" in low:
             event = "login_required"
-        elif s.startswith("? [") or s.startswith("? "):
+        elif s.startswith("? "):
             event = "question"
         if event:
             threading.Thread(target=notify.send_alert, args=(event, s[:220]), daemon=True).start()
