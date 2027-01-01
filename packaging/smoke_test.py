@@ -101,7 +101,8 @@ try:
 
     # key palsu: membuktikan library AI ikut terbungkus (ditolak server, bukan gagal impor)
     try:
-        call("/api/settings/ai", {"api_key": "sk-ant-uji-" + "x" * 30, "ai_daily_limit": "10"})
+        call("/api/settings/ai", {"ai_model": "anthropic/claude-haiku-5-5",
+                                     "key_utama": "sk-ant-uji-" + "x" * 30, "ai_daily_limit": "10"})
         raise SystemExit("GAGAL: API key palsu diterima")
     except urllib.error.HTTPError as exc:
         msg = json.loads(exc.read())["error"]

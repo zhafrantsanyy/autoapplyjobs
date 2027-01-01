@@ -278,7 +278,7 @@ class AiWriter:
             return None
         self.left -= 1
         try:
-            return compose_ai(profile, job, ai.letter(conn, self.opt["model"], profile, cv_text, job, lang), lang)
+            return compose_ai(profile, job, ai.letter(conn, self.opt, profile, cv_text, job, lang), lang)
         except ai.AiError as exc:
             print(f"    {exc}. Memakai surat template.")
             self.on = not exc.fatal

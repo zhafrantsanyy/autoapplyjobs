@@ -653,8 +653,8 @@ Catatan:
 
 ## 16. Bantuan AI (opsional)
 
-Mati secara bawaan. Aktifkan di dashboard: **Pengaturan > AI**, isi API key Anthropic milikmu
-(buat di <https://platform.claude.com>, sebaiknya dengan batas belanja), lalu pilih fiturnya.
+Mati secara bawaan. Aktifkan di dashboard: **Pengaturan > AI**, pilih model, tempel API key milikmu,
+lalu centang fiturnya.
 
 | Fitur | Yang dilakukan |
 |---|---|
@@ -667,17 +667,40 @@ kutipan itu benar ada di CV dan setiap angka di surat berasal dari CV atau profi
 diganti surat template. Pengecekan ini tidak bisa menangkap semua kalimat yang dilebih-lebihkan, jadi
 baca beberapa surat pertama di menu Lowongan sebelum menjalankan lamaran otomatis.
 
-**Data yang dikirim ke Anthropic:** isi CV, profil, dan iklan lowongan. Nama, email, nomor telepon,
+### Model dan akun
+
+| Model | Cara bayar |
+|---|---|
+| `opencode-go/deepseek-v4.1-flash` (bawaan) | Termasuk langganan OpenCode Go |
+| `opencode/deepseek-v4.1-flash` | Saldo OpenCode, sekitar $0,005 per lowongan |
+| `anthropic/claude-opus-5-6`, `claude-sonnet-5-6`, `claude-haiku-5-5` | Akun Anthropic |
+
+Menyiapkan OpenCode: di Console buka **API keys > Create API key**, lalu di **Settings > Privacy**
+pilih **Global** di bagian Regions. Tanpa itu DeepSeek ditolak.
+
+**Model cadangan** dipakai kalau model utama gagal atau jatahnya habis, dan harus dari penyedia yang
+berbeda. Akun OpenCode Go kedua sengaja tidak didukung sebagai cadangan:
+[ketentuan OpenCode](https://opencode.ai/legal/terms-of-service) melarang memakai beberapa akun untuk
+melewati batas pemakaian, dan pelanggaran bisa membuat akun dihentikan.
+
+OpenCode Go [dirancang untuk coding agent](https://opencode.ai/docs/go/) dan lalu lintasnya dipantau.
+AutoApply mengirim sedikit permintaan per hari dan memperkenalkan diri sebagai `AutoApply`, tetapi
+pemakaian di luar coding tetap atas risikomu. Pilihan yang lebih aman: saldo OpenCode.
+
+### Data dan biaya
+
+**Yang dikirim ke penyedia model:** isi CV, profil, dan iklan lowongan. Nama, email, nomor telepon,
 dan tautan dibuang dulu; data lain di CV (mis. alamat atau tanggal lahir) ikut terkirim. Untuk saran
 jawaban, isi `screening.yaml` ikut dikirim, termasuk gaji. Pertanyaan di `blocked_topics` tidak
-pernah dikirim. Claude Opus 5.6 menyimpan data permintaan selama 30 hari.
+pernah dikirim. DeepSeek lewat OpenCode diproses di region Global (termasuk China); menurut OpenCode
+datanya tidak disimpan dan tidak dipakai melatih model. Claude Opus 5.6 menyimpan data 30 hari.
 
-**Biaya** ditagih Anthropic ke akunmu. Pengaturan > AI menampilkan perkiraan per model dan pemakaian
-nyata. `ai_daily_limit` (bawaan 10) membatasi lowongan yang dinilai dan surat yang ditulis per 24 jam.
-Lowongan yang sama tidak dibayar dua kali selama CV, profil, dan iklannya tidak berubah.
+Pengaturan > AI menampilkan pemakaian nyata. `ai_daily_limit` (bawaan 10) membatasi lowongan yang
+dinilai dan surat yang ditulis per 24 jam. Lowongan yang sama tidak diproses dua kali selama CV,
+profil, dan iklannya tidak berubah.
 
-API key disimpan di `secrets/anthropic.key`, terpisah dari `config.yaml` dan tidak ikut Git. Kalau AI
-gagal (key ditolak, saldo habis, offline), bot tetap jalan dengan skor dan surat biasa.
+API key disimpan di `secrets/`, terpisah dari `config.yaml` dan tidak ikut Git. Kalau AI gagal (key
+ditolak, jatah habis, offline), bot tetap jalan dengan skor dan surat biasa.
 
 ---
 

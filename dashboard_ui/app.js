@@ -535,18 +535,20 @@ const SETTINGS = {
   },
   ai({ ai: a }) {
     const usd = (n) => (n ? `$${n.toFixed(n < 0.1 ? 3 : 2)}` : "$0");
-    const key = h("input", { name: "api_key", type: "password", autocomplete: "off", placeholder: a.key_saved ? `Tersimpan, berakhiran ${a.key_hint}` : "sk-ant-..." });
+    const used = (u) => `${u.calls} permintaan, ${u.tokens.toLocaleString("id-ID")} token` + (u.cost ? `, sekitar ${usd(u.cost)}` : "");
+    const key = (slot) => h("input", { name: "key_" + slot, type: "password", autocomplete: "off", placeholder: a.keys[slot] ? `Tersimpan, berakhiran ${a.keys[slot]}` : "Tempel API key" });
+    const models = a.models.map((m) => [m.id, m.label + (m.cost === null ? ", termasuk langganan" : `, sekitar ${usd(m.cost)} per lowongan`)]);
     const check = (k, on, label, hint) => h("div", { class: "field wide" }, h("label", { class: "check" }, h("input", { type: "checkbox", "data-ai": k, checked: on }), label), h("span", { class: "small muted" }, hint));
-    return [h("div", { class: "notice" }, "Opsional. Memakai API key Anthropic milikmu, dan biayanya ditagih Anthropic ke akunmu. Yang dikirim ke Anthropic: isi CV (nama, email, dan nomor telepon dibuang dulu), profil, dan iklan lowongan. Untuk saran jawaban, jawaban lamaranmu ikut dikirim, termasuk gaji."),
+    return [h("div", { class: "notice" }, "Opsional. Memakai akun AI milikmu. Yang dikirim ke penyedia model yang kamu pilih: isi CV (nama, email, dan nomor telepon dibuang dulu), profil, dan iklan lowongan. DeepSeek diproses di region Global, termasuk China. Untuk saran jawaban, jawaban lamaranmu ikut dikirim, termasuk gaji."),
       settingsForm("/api/settings/ai", [
-        field("API key Anthropic", key, "Buat di platform.claude.com, menu API keys. Disimpan di laptop ini saja. Pasang batas belanja di sana supaya aman.", true),
+        field("Model utama", select("ai_model", a.model, models)), field("API key model utama", key("utama"), "Disimpan di laptop ini saja. OpenCode: buat di Console, menu API keys. DeepSeek juga perlu Settings > Privacy > Regions: Global."),
+        field("Model cadangan", select("ai_fallback", a.fallback, [["", "Tidak ada"], ...models])), field("API key model cadangan", key("cadangan"), "Dipakai kalau model utama gagal atau jatahnya habis. Harus dari penyedia yang berbeda."),
         check("ai_review", a.review, "Nilai kecocokan lowongan", "AI membaca iklan dan CV, lalu nilainya menggantikan skor kata kunci. Saringan lokasi, gaji, dan judul tetap berlaku."),
         check("ai_letters", a.letters, "Tulis surat lamaran", "Surat ini ikut terkirim otomatis di JobStreet. Setiap angka dan kutipan dicocokkan dengan CV; yang tidak cocok memakai surat template. Hasilnya bisa dibaca di menu Lowongan."),
-        field("Model", select("ai_model", a.model, a.models.map((m) => [m.id, `${m.label} (perkiraan ${usd(m.cost)} per lowongan)`])), "Harga sebenarnya tergantung panjang CV dan iklan. Lihat pemakaian di bawah.", true),
         field("Batas lowongan per hari", num("ai_daily_limit", a.daily_limit), "Lowongan yang dinilai dan surat yang ditulis dalam 24 jam."),
       ], (form) => Object.fromEntries([...form.querySelectorAll("[data-ai]")].map((x) => [x.dataset.ai, x.checked])), render),
-      h("p", { class: "small muted" }, `Pemakaian 24 jam terakhir: ${a.usage.day.calls} permintaan, sekitar ${usd(a.usage.day.cost)}. 30 hari: ${a.usage.month.calls} permintaan, sekitar ${usd(a.usage.month.cost)}.`),
-      a.key_saved ? h("div", {}, h("button", { onclick: act(async () => { toast((await api("/api/ai/forget", {})).message); await render(); }) }, "Hapus API key")) : null];
+      h("p", { class: "small muted" }, `Pemakaian 24 jam terakhir: ${used(a.usage.day)}. 30 hari: ${used(a.usage.month)}.`),
+      a.keys.utama || a.keys.cadangan ? h("div", {}, h("button", { onclick: act(async () => { toast((await api("/api/ai/forget", {})).message); await render(); }) }, "Hapus API key")) : null];
   },
   cv({ cvs }) {
     const file = h("input", { type: "file", accept: ".pdf,.docx,.txt,.md", multiple: true, "aria-label": "Pilih file CV" });

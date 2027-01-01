@@ -48,7 +48,7 @@ def main() -> int:
     for job in todo[:left]:
         cv_text = cv_texts[job["cv_id"]]
         try:
-            res = ai.review(conn, opt["model"], profile, cv_text, job)
+            res = ai.review(conn, opt, profile, cv_text, job)
         except ai.AiError as exc:
             print(f"  ! {(job['title'] or '')[:44]}: {exc}")
             errors += 1

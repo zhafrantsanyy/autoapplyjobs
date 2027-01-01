@@ -358,7 +358,7 @@ def suggest_answer(conn, question: str) -> dict:
                     if isinstance(r, dict) and not str(r.get("value") or "").startswith(_COMPUTED)})
     answers = {k: v for k, v in answers.items() if v and not core.is_placeholder(v)}
     cvs = "\n\n".join(score.cv_texts(conn).values())
-    return ai.suggest(conn, ai.options(core.load_config())["model"], core.load_profile(), cvs, answers,
+    return ai.suggest(conn, ai.options(core.load_config()), core.load_profile(), cvs, answers,
                       question, row["options"])
 
 

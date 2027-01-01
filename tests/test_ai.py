@@ -32,6 +32,17 @@ GOOD = ["Saya melamar posisi SEO Specialist di PT Baru. Di PT Maju Jaya saya men
         "konten yang bisa dikerjakan bersama."]
 PROOF = ["Menaikkan trafik organik 120% dalam 6 bulan", "Mengelola tim konten berisi 4 orang"]
 KEY = "sk-ant-api03-" + "a" * 30
+GO_KEY = "go-utama-" + "g" * 20
+DEEPSEEK, OPUS, HAIKU = ("opencode-go/deepseek-v4.1-flash", "anthropic/claude-opus-5-6", "anthropic/claude-haiku-5-5")
+BALANCE = "opencode/deepseek-v4.1-flash"
+
+
+def opt(model=DEEPSEEK, fallback=""):
+    return {"model": model, "fallback": fallback}
+
+
+def give_key(slot, model, key):
+    core.write_private(ai._key_path(slot, model), key)
 
 
 @pytest.fixture
@@ -61,6 +72,8 @@ def api(tmp_path, monkeypatch):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             Api.calls.append((self.path, dict(self.headers), body))
             status, answer, stop = Api.replies.pop(0)
+            if self.path.endswith("/chat/completions"):
+                return self._chat(status, answer, stop, body)
             if status != 200:
                 return self._reply(status, {"type": "error", "error": {"type": "x", "message": answer}})
             text = answer if isinstance(answer, str) else json.dumps(answer)
@@ -71,6 +84,14 @@ def api(tmp_path, monkeypatch):
                               "usage": {"input_tokens": 1000, "output_tokens": 500,
                                         "cache_creation_input_tokens": 0, "cache_read_input_tokens": 2000}})
 
+        def _chat(self, status, answer, stop, body):
+            if status != 200:
+                return self._reply(status, {"error": {"message": answer}})
+            text = answer if isinstance(answer, str) else json.dumps(answer)
+            self._reply(200, {"id": "1", "model": body["model"], "choices": [
+                {"message": {"role": "assistant", "content": text}, "finish_reason": stop}],
+                "usage": {"prompt_tokens": 3000, "completion_tokens": 500, "cost": 0.002 if "/saldo/" in self.path else 0}})
+
         def log_message(self, *a):
             pass
 
@@ -79,8 +100,14 @@ def api(tmp_path, monkeypatch):
     threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True).start()
     url = f"http://127.0.0.1:{server.server_port}"
     http = anthropic.DefaultHttpxClient(trust_env=False)
-    monkeypatch.setattr(ai, "client", lambda key="": anthropic.Anthropic(
-        api_key=key or ai.saved_key() or KEY, base_url=url, max_retries=0, http_client=http))
+    monkeypatch.setattr(ai, "_anthropic", lambda key: anthropic.Anthropic(
+        api_key=key, base_url=url, max_retries=0, http_client=http))
+    monkeypatch.setitem(ai.PROVIDERS, "opencode-go", {**ai.PROVIDERS["opencode-go"], "url": f"{url}/go/v1"})
+    monkeypatch.setitem(ai.PROVIDERS, "opencode", {**ai.PROVIDERS["opencode"], "url": f"{url}/saldo/v1"})
+    monkeypatch.setattr(ai.time, "sleep", lambda s: None)
+    monkeypatch.setattr(ai, "_down_until", {})
+    give_key("utama", DEEPSEEK, GO_KEY)
+    give_key("utama", OPUS, KEY)
     monkeypatch.setattr(core, "DB", tmp_path / "jobs.db")
     for mod in (core, jsa):
         monkeypatch.setattr(mod, "OUT", tmp_path / "out")
@@ -114,11 +141,11 @@ def use(monkeypatch, **cfg):
 
 
 # ------------------------------------------------------------------ permintaan
-def test_request_shape_and_no_identity_sent(api, conn):
+def test_anthropic_request_shape_and_no_identity_sent(api, conn):
     add_job(conn)
     api.replies = [(200, {"skor": 82, "alasan": "Cocok.", "kurang": ["Ahrefs"]}, "end_turn")]
     job = dict(conn.execute("SELECT * FROM jobs").fetchone())
-    res = ai.review(conn, "claude-opus-5-6", PROFILE, CV, job)
+    res = ai.review(conn, opt(OPUS), PROFILE, CV, job)
     assert res == {"score": 82, "reason": "Cocok. Belum terlihat di CV: Ahrefs."}
     path, headers, body = api.calls[0]
     assert path.startswith("/v1/messages") and headers["anthropic-beta"] == "server-side-fallback-2026-07-01"
@@ -134,13 +161,13 @@ def test_request_shape_and_no_identity_sent(api, conn):
 
 def test_haiku_has_no_fallback(api, conn):
     api.replies = [(200, {"skor": 1, "alasan": "x", "kurang": []}, "end_turn")]
-    ai.review(conn, "claude-haiku-5-5", PROFILE, CV, {"title": "x"})
+    ai.review(conn, opt(HAIKU), PROFILE, CV, {"title": "x"})
     assert "fallbacks" not in api.calls[0][2]
 
 
 def test_usage_and_cost_recorded(api, conn):
     api.replies = [(200, {"skor": 1, "alasan": "x", "kurang": []}, "end_turn")]
-    ai.review(conn, "claude-opus-5-6", PROFILE, CV, {"title": "x"})
+    ai.review(conn, opt(OPUS), PROFILE, CV, {"title": "x"})
     day = ai.usage_summary(conn)["day"]
     assert day["calls"] == 1 and day["cost"] == pytest.approx((1000 * 4 + 500 * 20 + 2000 * 0.2) / 1e6)
     assert ai.remaining(conn, "review", 5) == 4 and ai.remaining(conn, "letter", 5) == 5
@@ -159,8 +186,73 @@ def test_usage_and_cost_recorded(api, conn):
 def test_errors_become_clear_messages(api, conn, reply, fatal, text):
     api.replies = [reply]
     with pytest.raises(ai.AiError, match=text) as err:
-        ai.review(conn, "claude-opus-5-6", PROFILE, CV, {"title": "x"})
+        ai.review(conn, opt(OPUS), PROFILE, CV, {"title": "x"})
     assert err.value.fatal is fatal
+
+
+# ------------------------------------------------------------------ DeepSeek lewat OpenCode Go
+OK = {"skor": 70, "alasan": "x", "kurang": []}
+
+
+def test_deepseek_request_shape(api, conn):
+    api.replies = [(200, "```json\n" + json.dumps(OK) + "\n```", "stop")]
+    assert ai.review(conn, opt(), PROFILE, CV, {"title": "SEO", "description": "iklan"})["score"] == 70
+    path, headers, body = api.calls[0]
+    assert path == "/go/v1/chat/completions" and headers["Authorization"] == f"Bearer {GO_KEY}"
+    assert body["model"] == "deepseek-v4.1-flash" and body["response_format"] == {"type": "json_object"}
+    assert headers["User-Agent"].startswith("AutoApply") and headers["x-opencode-session"].startswith("ses_")
+    assert body["reasoning_effort"] == "low" and "JSON" in body["messages"][0]["content"] and "iklan" in body["messages"][1]["content"]
+    sent = json.dumps(body, ensure_ascii=False).lower()
+    assert "120%" in sent and not any(x in sent for x in ("budi", "santoso", "0812", "3456"))
+    day = ai.usage_summary(conn)["day"]
+    assert (day["calls"], day["tokens"], day["cost"]) == (1, 3500, 0)
+
+
+@pytest.mark.parametrize("answer,stop", [
+    ({**OK, "skor": "70"}, "stop"), ({**OK, "kurang": "x"}, "stop"), ({"skor": 70}, "stop"), ("maaf", "stop"),
+    (OK, "length")])
+def test_deepseek_bad_answers_are_rejected(api, conn, answer, stop):
+    api.replies = [(200, answer, stop)]
+    with pytest.raises(ai.AiError) as err:
+        ai.review(conn, opt(), PROFILE, CV, {"title": "x"})
+    assert not err.value.fatal
+
+
+@pytest.mark.parametrize("replies", [[(429, "limit", "")], [(401, "no", "")], [(503, "mati", "")] * 3])
+def test_other_provider_takes_over_and_primary_rests(api, conn, replies):
+    give_key("cadangan", OPUS, KEY)
+    api.replies = [*replies, (200, OK, "end_turn"), (200, OK, "end_turn")]
+    for _ in range(2):
+        assert ai.review(conn, opt(fallback=OPUS), PROFILE, CV, {"title": "x"})["score"] == 70
+    paths = [p.split("?")[0] for p, _h, _b in api.calls]
+    assert paths == ["/go/v1/chat/completions"] * len(replies) + ["/v1/messages"] * 2
+
+
+def test_go_limit_moves_to_paid_balance_and_reports_real_cost(api, conn):
+    give_key("cadangan", BALANCE, GO_KEY)
+    api.replies = [(429, "Usage limit reached", ""), (200, OK, "stop")]
+    assert ai.review(conn, opt(fallback=BALANCE), PROFILE, CV, {"title": "x"})["score"] == 70
+    assert [c[0] for c in api.calls] == ["/go/v1/chat/completions", "/saldo/v1/chat/completions"]
+    assert ai.usage_summary(conn)["day"]["cost"] == 0.002
+
+
+def test_second_account_at_same_provider_is_never_used(api, conn):
+    """Ketentuan OpenCode melarang akun kedua untuk melewati batas, juga lewat config.yaml."""
+    give_key("cadangan", DEEPSEEK, "akun-kedua-" + "z" * 20)
+    with pytest.raises(settings.SettingsError, match="penyedia yang berbeda"):
+        settings.save_ai({"ai_model": DEEPSEEK, "ai_fallback": DEEPSEEK, "ai_daily_limit": "10"})
+    api.replies = [(429, "Usage limit reached", "")]
+    with pytest.raises(ai.AiError, match="batas pemakaian"):
+        ai.review(conn, opt(fallback=DEEPSEEK), PROFILE, CV, {"title": "x"})
+    assert len(api.calls) == 1
+
+
+def test_bad_answer_does_not_use_fallback(api, conn):
+    give_key("cadangan", OPUS, KEY)
+    api.replies = [(200, "bukan json", "stop")]
+    with pytest.raises(ai.AiError):
+        ai.review(conn, opt(fallback=OPUS), PROFILE, CV, {"title": "x"})
+    assert len(api.calls) == 1
 
 
 # ------------------------------------------------------------------ penilaian
@@ -169,7 +261,7 @@ def test_review_replaces_score_once_and_survives_rescore(api, conn, monkeypatch,
     add_job(conn, "1")
     add_job(conn, "2", score=10)                       # bidang lain: tidak dibayar untuk dinilai
     add_job(conn, "3", description="")
-    api.replies = [(200, {"skor": 88, "alasan": "Pas.", "kurang": []}, "end_turn")]
+    api.replies = [(200, {"skor": 88, "alasan": "Pas.", "kurang": []}, "stop")]
     monkeypatch.setattr("sys.argv", ["ai_review.py"])
     assert ai_review.main() == 0
     assert ai_review.main() == 0                       # tidak dinilai dua kali
@@ -204,7 +296,7 @@ def test_review_stops_on_bad_key_and_respects_limit(api, conn, monkeypatch):
     monkeypatch.setattr("sys.argv", ["ai_review.py"])
     api.replies = [(401, "x", "")]
     assert ai_review.main() == 1 and len(api.calls) == 1
-    api.replies = [(200, {"skor": 50, "alasan": "x", "kurang": []}, "end_turn")] * 4
+    api.replies = [(200, {"skor": 50, "alasan": "x", "kurang": []}, "stop")] * 4
     assert ai_review.main() == 0 and len(api.calls) == 3
     assert ai_review.main() == 0 and len(api.calls) == 3
 
@@ -235,7 +327,7 @@ def _write_letters(conn, monkeypatch):
 def test_ai_letter_is_wrapped_saved_and_not_paid_twice(api, conn, monkeypatch):
     use(monkeypatch, ai_letters=True)
     add_job(conn)
-    api.replies = [(200, {"paragraf": GOOD, "bukti": PROOF}, "end_turn")]
+    api.replies = [(200, {"paragraf": GOOD, "bukti": PROOF}, "stop")]
     text = core.letter_body(_write_letters(conn, monkeypatch))
     assert text.startswith("Perihal: Lamaran SEO Specialist - Budi Santoso") and GOOD[0] in text
     assert text.endswith("+62 812 3456 7890")
@@ -245,7 +337,7 @@ def test_ai_letter_is_wrapped_saved_and_not_paid_twice(api, conn, monkeypatch):
 def test_invented_claim_falls_back_to_template(api, conn, monkeypatch, capsys):
     use(monkeypatch, ai_letters=True)
     add_job(conn)
-    api.replies = [(200, {"paragraf": [GOOD[0].replace("120%", "300%"), GOOD[1]], "bukti": PROOF}, "end_turn")]
+    api.replies = [(200, {"paragraf": [GOOD[0].replace("120%", "300%"), GOOD[1]], "bukti": PROOF}, "stop")]
     text = _write_letters(conn, monkeypatch)
     assert "300%" not in text and "- AI:" not in text and "trafik organik 120%" in text
     assert "angka yang tidak ada di CV" in capsys.readouterr().out
@@ -271,7 +363,7 @@ def test_suggestion_needs_basis_and_valid_option(api, conn, tmp_path):
     q = "Pernah memimpin tim?"
     _ask_question(tmp_path, q, options=["Ya, pernah", "Belum pernah"])
     good = {"ada_dasar": True, "jawaban": "Ya, pernah", "dasar": "Mengelola tim konten berisi 4 orang"}
-    api.replies = [(200, r, "end_turn") for r in (
+    api.replies = [(200, r, "stop") for r in (
         good, {**good, "jawaban": "Mungkin"}, {**good, "dasar": "Memimpin 20 orang"}, {**good, "ada_dasar": False})]
     before = (core.HERE / "screening.yaml").read_text(encoding="utf-8") if (core.HERE / "screening.yaml").exists() else ""
     assert data.suggest_answer(conn, q)["answer"] == "Ya, pernah"
@@ -303,30 +395,49 @@ def test_linkedin_questions_reach_the_dashboard(api):
 
 
 # ------------------------------------------------------------------ setelan
-FORM = {"ai_model": "claude-opus-5-6", "ai_daily_limit": "10", "ai_review": True, "ai_letters": False}
+FORM = {"ai_model": DEEPSEEK, "ai_fallback": "", "ai_daily_limit": "10", "ai_review": True, "ai_letters": False}
 
 
-def test_key_is_checked_saved_privately_and_never_shown(api, conn):
-    with pytest.raises(settings.SettingsError, match="API key dulu"):
+def test_deepseek_is_the_default_and_old_values_fall_back_to_it():
+    for cfg in ({}, {"ai_model": "claude-opus-5-6"}, {"ai_fallback": "x/y"}):
+        assert (ai.options(cfg)["model"], ai.options(cfg)["fallback"]) == (DEEPSEEK, "")
+
+
+def test_keys_are_checked_saved_privately_and_never_shown(api, conn):
+    ai.clear_keys()
+    with pytest.raises(settings.SettingsError, match="model utama"):
         settings.save_ai(FORM)
-    for bad in ("halo", "sk-ant-admin01-" + "a" * 30, "sk-ant-api03-" + "b" * 30):
+    api.replies = [(401, "invalid key", "")]
+    for bad in ("halo", "x" * 30):
         with pytest.raises(settings.SettingsError):
-            settings.save_ai({**FORM, "api_key": bad})
-        assert not ai.saved_key()
-    settings.save_ai({**FORM, "api_key": KEY})
-    assert ai.saved_key() == KEY
+            settings.save_ai({**FORM, "key_utama": bad})
+        assert not ai.ready(FORM)
+    with pytest.raises(settings.SettingsError, match="cadangan"):
+        settings.save_ai({**FORM, "ai_fallback": HAIKU, "key_utama": GO_KEY})
+    with pytest.raises(settings.SettingsError, match="Anthropic tidak dikenali"):
+        api.replies = [(200, "ok", "stop")]
+        settings.save_ai({**FORM, "ai_fallback": HAIKU, "key_utama": GO_KEY, "key_cadangan": GO_KEY})
+    settings.save_ai({**FORM, "ai_fallback": HAIKU, "key_cadangan": KEY})
     if os.name != "nt":
-        assert ai._key_path().stat().st_mode & 0o777 == 0o600
+        assert ai._key_path("utama", DEEPSEEK).stat().st_mode & 0o777 == 0o600
     shown = settings.read_ai(conn)
-    assert shown["review"] is True and shown["key_saved"] is True and KEY not in json.dumps(shown)
-    assert KEY not in (core.HERE / "config.yaml").read_text(encoding="utf-8")
-    settings.forget_ai_key()
-    assert not ai.saved_key() and settings.read_ai(conn)["review"] is False
+    assert shown["review"] is True and shown["keys"] == {"utama": "gggg", "cadangan": "aaaa"}
+    everything = json.dumps(shown) + (core.HERE / "config.yaml").read_text(encoding="utf-8")
+    assert KEY not in everything and GO_KEY not in everything
+    settings.forget_ai_keys()
+    assert not ai.ready(FORM) and settings.read_ai(conn)["review"] is False
 
 
-def test_no_key_means_no_client():
+def test_key_never_goes_to_another_provider(api):
+    assert ai.saved_key("utama", DEEPSEEK) == GO_KEY and ai.saved_key("utama", HAIKU) == KEY
+    assert ai.saved_key("cadangan", DEEPSEEK) == ""
+
+
+def test_no_key_means_no_request(api, conn):
+    ai.clear_keys()
     with pytest.raises(ai.AiError, match="belum diisi"):
-        ai.client()
+        ai.review(conn, opt(), PROFILE, CV, {"title": "x"})
+    assert api.calls == []
 
 
 def test_pipeline_has_ai_step_only_when_enabled():

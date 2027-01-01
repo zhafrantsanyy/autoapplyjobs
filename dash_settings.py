@@ -320,30 +320,42 @@ def save_config(form: dict) -> bool:
 
 # ------------------------------------------------------------------ AI (config.yaml + file key)
 def read_ai(conn) -> dict:
-    key = ai.saved_key()
-    return {**ai.options(_read("config.yaml")[1]), "key_saved": bool(key), "key_hint": key[-4:],
-            "usage": ai.usage_summary(conn),
+    opt = ai.options(_read("config.yaml")[1])
+    keys = {slot: ai.saved_key(slot, opt[field]) for slot, field in AI_SLOTS.items()}
+    return {**opt, "keys": {slot: key[-4:] for slot, key in keys.items()}, "usage": ai.usage_summary(conn),
             "models": [{"id": k, "label": v[0], "cost": ai.estimate(k)} for k, v in ai.MODELS.items()]}
+
+
+AI_SLOTS = {"utama": "model", "cadangan": "fallback"}
 
 
 def save_ai(form: dict) -> bool:
     model = _choice(str(form.get("ai_model") or ai.DEFAULT_MODEL), "Model AI", tuple(ai.MODELS))
-    ch: dict = {"ai_model": model,
+    spare = _choice(str(form.get("ai_fallback") or ""), "Model cadangan", ("", *ai.MODELS))
+    ch: dict = {"ai_model": model, "ai_fallback": spare,
                 "ai_daily_limit": _number(form.get("ai_daily_limit"), "Batas lowongan per hari", 0, 100),
                 "ai_review": form.get("ai_review") is True, "ai_letters": form.get("ai_letters") is True}
-    key = str(form.get("api_key") or "").strip()
-    if (ch["ai_review"] or ch["ai_letters"]) and not (key or ai.saved_key()):
-        raise SettingsError("Isi API key dulu sebelum mengaktifkan fitur AI")
-    if key:
-        try:
-            ai.save_key(key, model)
-        except ai.AiError as exc:
-            raise SettingsError(str(exc)) from exc
-    return _apply_keys("config.yaml", ch) or bool(key)
+    new = {"utama": (model, str(form.get("key_utama") or "").strip()),
+           "cadangan": (spare, str(form.get("key_cadangan") or "").strip())}
+    if (ch["ai_review"] or ch["ai_letters"]) and not (new["utama"][1] or ai.saved_key("utama", model)):
+        raise SettingsError("Isi API key model utama dulu sebelum mengaktifkan fitur AI")
+    if spare and ai.same_provider(model, spare):
+        raise SettingsError("Model cadangan harus dari penyedia yang berbeda dengan model utama")
+    if spare and not (new["cadangan"][1] or ai.saved_key("cadangan", spare)):
+        raise SettingsError("Isi API key model cadangan, atau pilih Tidak ada")
+    changed = False
+    for slot, (chosen, key) in new.items():
+        if key and chosen:
+            try:
+                ai.save_key(slot, chosen, key)
+            except ai.AiError as exc:
+                raise SettingsError(str(exc)) from exc
+            changed = True
+    return _apply_keys("config.yaml", ch) or changed
 
 
-def forget_ai_key() -> None:
-    ai.clear_key()
+def forget_ai_keys() -> None:
+    ai.clear_keys()
     _apply_keys("config.yaml", {"ai_review": False, "ai_letters": False})
 
 

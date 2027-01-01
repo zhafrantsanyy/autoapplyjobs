@@ -174,7 +174,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/settings":
             return self._json(self._settings())
         if path == "/api/questions":
-            return self._json({"rows": data.open_questions(), "ai": bool(ai.saved_key())})
+            return self._json({"rows": data.open_questions(), "ai": ai.ready(core.load_config())})
         conn = core.connect()
         try:
             if path == "/api/overview":
@@ -285,7 +285,7 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"message": "Tersimpan" if changed else "Tidak ada perubahan", "problems": data.problems()})
 
     def _forget_key(self) -> None:
-        settings.forget_ai_key()
+        settings.forget_ai_keys()
         self._json({"message": "API key dihapus dari laptop ini"})
 
     def _suggest(self, body: dict) -> None:
