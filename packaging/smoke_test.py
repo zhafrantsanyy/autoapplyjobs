@@ -51,6 +51,13 @@ def finish(name: str) -> str:
 MAC = sys.argv[1].endswith(".app")
 
 
+def launchers() -> list[str]:
+    """Proses dari klik ikon yang belum selesai (server & langkah bot tidak dihitung)."""
+    out = subprocess.run(["ps", "-axww", "-o", "command="], capture_output=True, text=True, check=True).stdout
+    exe = sys.argv[1] + "/Contents/MacOS/"
+    return [c for c in out.splitlines() if c.startswith(exe) and "--serve" not in c and "--run" not in c]
+
+
 def launch():
     """Buka aplikasi seperti pengguna; di Mac lewat `open`, sama dengan klik ikonnya."""
     if MAC:
@@ -136,6 +143,8 @@ try:
         assert "memeriksa 0 lowongan" in finish("sambung lagi ke Chrome")
         launch()                                 # klik ikon lagi saat masih berjalan
         time.sleep(4)
+        # Mac mengabaikan klik berikutnya selama proses klik ini belum selesai (lambat di Intel)
+        wait(lambda: not launchers(), "klik ikon kedua tidak selesai")
         assert call("/api/overview")["background"], "tombol Tutup harus tampil di Mac"
         assert call("/api/overview")["cv_indexed"] == 1
     call("/api/quit", {})
