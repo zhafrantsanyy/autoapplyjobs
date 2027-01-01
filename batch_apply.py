@@ -161,12 +161,13 @@ def main() -> int:
             title = row["title"] or ""
             company = row["company"] or ""
 
-            bad = score.dealbreaker_hit(title, profile)
+            hit = score.dealbreaker_hit(title, profile)
+            bad, permanent = (f"dealbreaker: {hit}", True) if hit else core.company_skip_reason(
+                conn, "jobstreet", job_id, company, title, profile, cfg)
             if bad:
-                print(f"\n- {title[:48]} — skip (dealbreaker: {bad})")
-                if not args.dry_run:
-                    core.record_application(conn, "jobstreet", job_id, row["cv_id"], "", "skipped",
-                                            f"dealbreaker: {bad}")
+                print(f"\n- {title[:48]} — skip ({bad})")
+                if permanent and not args.dry_run:
+                    core.record_application(conn, "jobstreet", job_id, row["cv_id"], "", "skipped", bad)
                     conn.commit()
                 results.append({"job": job_id, "title": title, "result": "skipped"})
                 continue

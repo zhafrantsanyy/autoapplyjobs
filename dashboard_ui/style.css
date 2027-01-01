@@ -203,3 +203,12 @@ summary { cursor: pointer; color: var(--ink-2); font-size: 13px; }
 .skills ul { margin: 4px 0 0; padding-left: 18px; }
 .skills.pad { padding: 12px 0; }
 td select { width: auto; padding: 5px 8px; font-size: 13px; }
+.kanban { display: flex; gap: 12px; overflow-x: auto; padding-bottom: 8px; align-items: flex-start; }
+.kcol { flex: 0 0 240px; background: var(--sunken); border: 1px solid var(--line); border-radius: 10px;
+  padding: 10px; display: grid; gap: 8px; }
+.kcol-head { display: flex; justify-content: space-between; align-items: center; font-weight: 600; font-size: 14px; }
+.kcard { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 10px;
+  display: grid; gap: 6px; }
+.kcard select { width: 100%; padding: 4px 6px; font-size: 12.5px; }
+.divider { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
+

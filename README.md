@@ -810,10 +810,13 @@ Semua dijalankan dari folder `autoapply`, pakai `.venv\Scripts\python.exe`.
 .venv\Scripts\python.exe housekeeping.py --archive-stale-days 30 --dry-run
 
 # Portal tambahan (opsional, aktifkan di config.yaml portals)
+.venv\Scripts\python.exe discover.py -p glints
 .venv\Scripts\python.exe discover.py -p dealls
 .venv\Scripts\python.exe discover.py -p kalibrr
 .venv\Scripts\python.exe discover.py -p karirhub
 .venv\Scripts\python.exe discover.py -p himalayas
+.venv\Scripts\python.exe apply_portal.py --queue glints --limit 3
+.venv\Scripts\python.exe ats_autofill.py --job linkedin:123456
 
 # JobStreet
 .venv\Scripts\python.exe jobstreet_cdp.py --pages 2
@@ -834,14 +837,30 @@ Semua dijalankan dari folder `autoapply`, pakai `.venv\Scripts\python.exe`.
 .venv\Scripts\python.exe apply_linkedin.py --approve <JOB_ID>
 .venv\Scripts\python.exe apply_linkedin.py --approve-many <ID1>,<ID2>
 
-# Nilai ulang & surat
+# Nilai ulang, surat, tailored CV, & prep wawancara
 .venv\Scripts\python.exe score.py --rescore --top 10
 .venv\Scripts\python.exe ai_review.py --limit 3              # butuh bantuan AI aktif
 .venv\Scripts\python.exe coverletter.py --top 80
 .venv\Scripts\python.exe coverletter.py --job jobstreet:96204509
+.venv\Scripts\python.exe tailor.py --job linkedin:123456 --tailor
+.venv\Scripts\python.exe interview_prep.py --job linkedin:123456
 
-# Laporan
+# Sinkronisasi email (read-only) & laporan
+.venv\Scripts\python.exe email_sync.py --scan
 .venv\Scripts\python.exe manual_list.py --min-score 55 --limit 10
 .venv\Scripts\python.exe export_tracker.py
 .venv\Scripts\python.exe google_tracker.py
 ```
+
+---
+
+## 19. Fitur Lanjutan
+
+- **Blacklist perusahaan, cooldown, & deduplikasi lintas portal**: atur `exclude_companies`, `work_modes` (`remote`/`hybrid`/`onsite`), dan `employment_types` di **Pengaturan > Profil**, serta `dedup_cross_portal`, `company_cooldown_days`, dan `max_per_company` di **Pengaturan > Pencarian dan batas**. Lowongan yang tertahan cooldown terbuka lagi sendiri setelah masanya habis.
+- **Glints, adapter portal, & Auto-Fill ATS eksternal**: aktifkan `glints` di pencarian; gunakan `apply_portal.py` (mode *prepare-until-review* untuk Glints/Dealls/Kalibrr; kalau portalnya ternyata langsung mengirim begitu tombol Lamar diklik, hasilnya dicatat sebagai terkirim dan ikut batas harian) dan tombol **Isi otomatis ATS** (`ats_autofill.py`) untuk Greenhouse, Lever, Workday, Ashby, dan Google Forms. Pilihan (dropdown, radio, centang) selalu kamu isi sendiri dan ditampilkan di daftar "Perlu diisi manual".
+- **Multi-provider AI & Ollama lokal**: mendukung OpenAI, Google Gemini, Groq, OpenRouter, endpoint OpenAI-compatible custom, dan **Ollama lokal** (offline tanpa API key) di **Pengaturan > AI**.
+- **Tailored CV (anti-halusinasi) & Interview Prep Brief**: tersedia di modal detail lowongan dan CLI (`tailor.py --tailor`, `interview_prep.py`), menyimpan hasil ke `out/tailored/` (`.md` & `.docx`) dan `out/briefs/`.
+- **Mini-CRM, Kanban Board, & Kalender `.ics`**: kelola tahap lengkap (`Dibalas`, `Psikotes / Tes`, `Wawancara HR`, `Wawancara User`, `Offering`, `Diterima`, `Ditolak`, `Ghosted`), catatan, kontak rekruter, tawaran gaji, dan unduh jadwal wawancara `.ics` di menu **Lamaran > Kanban** atau tombol **CRM**.
+- **Sinkronisasi kabar dari email (read-only)**: atur IMAP atau Gmail API (`google_auth.py --url --gmail`) di **Pengaturan > Notifikasi & Pemeliharaan**; email yang cocok masuk sebagai usulan di **Lamaran > Perlu tindakan** untuk disetujui manual. Kalau diaktifkan, pemindaian berjalan di akhir setiap proses Cari. Mode Gmail API hanya tersedia dari kode sumber; aplikasi terpasang memakai IMAP.
+- **Notifikasi multi-channel, alert real-time, Telegram 2-arah, Rule Tester, & Backup/Restore ZIP**: atur Telegram (termasuk perintah `/status`, `/queue`, `/questions`, `/jawab`; hanya dari chat pribadimu, bukan grup), Discord Webhook, Email SMTP, Housekeeping, dan Backup/Restore 1-klik di **Pengaturan > Notifikasi & Pemeliharaan**, serta uji aturan regex di menu **Pertanyaan**.
+

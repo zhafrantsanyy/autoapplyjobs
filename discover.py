@@ -562,9 +562,135 @@ def fetch_himalayas(keyword: str, location: str, pages: int, delay: float = 1.5)
     return out
 
 
+# ---------------------------------------------------------------- Glints
+GLINTS_GQL = "https://glints.com/api/v2-alc/graphql"
+_GLINTS_QUERY = """
+query searchJobsV3($data: JobSearchConditionInput!) {
+  searchJobsV3(data: $data) {
+    jobsInPage {
+      id
+      title
+      workArrangementOption
+      type
+      updatedAt
+      company { name }
+      city { name }
+      country { name }
+      salaries { salaryType salaryMode maxAmount minAmount CurrencyCode }
+      skills { skill { name } }
+    }
+    hasMore
+  }
+}
+"""
+
+
+def parse_glints_payload(payload: dict | None, keyword: str = "") -> list[dict]:
+    """Parse respons GraphQL searchJobsV3 Glints (atau fallback dict list) → daftar job."""
+    if not isinstance(payload, dict):
+        return []
+    data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+    node = data.get("searchJobsV3") if isinstance(data, dict) else None
+    items = node.get("jobsInPage") if isinstance(node, dict) else data.get("jobs")
+    if not isinstance(items, list):
+        return []
+    out: list[dict] = []
+    for j in items:
+        if not isinstance(j, dict):
+            continue
+        jid = str(j.get("id") or "").strip()
+        title = clean(j.get("title") or "")
+        if not jid or not title:
+            continue
+        comp_obj = j.get("company")
+        company = clean(comp_obj.get("name") if isinstance(comp_obj, dict) else comp_obj or "")
+        city = clean((j.get("city") or {}).get("name") if isinstance(j.get("city"), dict) else "")
+        country = clean((j.get("country") or {}).get("name") if isinstance(j.get("country"), dict) else "")
+        arr = clean(j.get("workArrangementOption") or "").replace("_", " ").lower()
+        loc_parts = [p for p in (city, country) if p]
+        if arr in ("remote", "hybrid", "onsite") and arr not in " ".join(loc_parts).lower():
+            loc_parts.append(arr.title())
+        location = ", ".join(loc_parts)
+        salary = ""
+        sals = j.get("salaries") or []
+        if isinstance(sals, list) and sals and isinstance(sals[0], dict):
+            s0 = sals[0]
+            cur = clean(s0.get("CurrencyCode") or s0.get("currencyCode") or "IDR")
+            mn, mx = s0.get("minAmount"), s0.get("maxAmount")
+            if mn or mx:
+                salary = f"{cur} {mn or ''}-{mx or ''}".strip()
+        skills = [
+            clean((sk.get("skill") or {}).get("name") if isinstance(sk, dict) else str(sk))
+            for sk in (j.get("skills") or [])
+        ]
+        skills = [sk for sk in skills if sk]
+        jtype = clean(j.get("type") or "").replace("_", "-").lower()
+        snippet_parts = [p for p in (jtype, arr, ", ".join(skills[:12])) if p]
+        out.append({
+            "portal": "glints",
+            "job_id": jid,
+            "title": title,
+            "company": company,
+            "location": location,
+            "url": f"https://glints.com/id/opportunities/jobs/{jid}",
+            "salary": salary,
+            "posted": str(j.get("updatedAt") or "")[:10],
+            "keyword": keyword,
+            "snippet": " | ".join(snippet_parts)[:400],
+            "description": "",
+        })
+    return out
+
+
+def fetch_glints(keyword: str, location: str, pages: int, delay: float = 1.5) -> list[dict]:
+    """Glints — API GraphQL publik searchJobsV3 (tanpa login)."""
+    out: list[dict] = []
+    page_size = 30
+    hdrs = {**HEADERS, "Content-Type": "application/json", "Origin": "https://glints.com",
+            "Referer": "https://glints.com/id/opportunities/jobs/explore"}
+    for page in range(pages):
+        body = {
+            "operationName": "searchJobsV3",
+            "variables": {
+                "data": {
+                    "SearchTerm": keyword or "",
+                    "CountryCode": "ID",
+                    "limit": page_size,
+                    "offset": page * page_size,
+                    "includeExternalJobs": True,
+                }
+            },
+            "query": _GLINTS_QUERY,
+        }
+        payload = None
+        try:
+            r = requests.post(GLINTS_GQL, json=body, headers=hdrs, timeout=25)
+            if r.status_code == 200:
+                payload = r.json()
+            else:
+                print(f"  ! glints HTTP {r.status_code}", file=sys.stderr)
+        except (requests.RequestException, ValueError) as exc:
+            print(f"  ! glints error: {str(exc)[:80]}", file=sys.stderr)
+            break
+        items = parse_glints_payload(payload, keyword=keyword)
+        out.extend(items)
+        payload = payload if isinstance(payload, dict) else {}
+        if payload.get("errors"):       # GraphQL menjawab 200 walau kuerinya ditolak
+            err = payload["errors"][0] if isinstance(payload["errors"], list) else payload["errors"]
+            print(f"  ! glints menolak kueri: {str(err.get('message') if isinstance(err, dict) else err)[:120]}",
+                  file=sys.stderr)
+        node = (payload.get("data") or {}).get("searchJobsV3") or {}
+        if delay > 0:
+            time.sleep(delay)
+        if not items or not node.get("hasMore"):
+            break
+    return out
+
+
 FETCHERS = {
     "kalibrr": fetch_kalibrr,
     "linkedin": fetch_linkedin,
+    "glints": fetch_glints,
     "dealls": fetch_dealls,
     "karirhub": fetch_karirhub,
     "himalayas": fetch_himalayas,

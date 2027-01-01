@@ -31,18 +31,33 @@ PROVIDERS = {
     "opencode-go": {"name": "OpenCode Go", "url": "https://opencode.ai/inference/go/openai/v1", "key": r"\S{16,}"},
     "opencode": {"name": "OpenCode", "url": "https://opencode.ai/inference/openai/v1", "key": r"\S{16,}"},
     "anthropic": {"name": "Anthropic", "url": "", "key": r"sk-ant-(?!admin)[\w-]{20,}"},
+    "openai": {"name": "OpenAI", "url": "https://api.openai.com/v1", "key": r"sk-\S{16,}"},
+    "gemini": {"name": "Google Gemini", "url": "https://generativelanguage.googleapis.com/v1beta/openai", "key": r"\S{16,}"},
+    "groq": {"name": "Groq", "url": "https://api.groq.com/openai/v1", "key": r"gsk_\S{16,}"},
+    "openrouter": {"name": "OpenRouter", "url": "https://openrouter.ai/api/v1", "key": r"\S{16,}"},
+    "ollama": {"name": "Ollama (Lokal)", "url": "http://127.0.0.1:11434/v1", "key": r".*", "no_key": True},
+    "custom": {"name": "Custom OpenAI-compatible", "url": "", "key": r"\S*"},
 }
 # "provider/model": nama, dan harga USD per 1 juta token (input, output, baca cache).
-# None = termasuk langganan. OpenCode melaporkan biaya nyata di setiap jawaban
+# None = termasuk langganan / lokal gratis. OpenCode melaporkan biaya nyata di setiap jawaban
 MODELS = {
     "opencode-go/deepseek-v4.1-flash": ("DeepSeek V4.1 Flash (langganan OpenCode Go)", None),
     "opencode/deepseek-v4.1-flash": ("DeepSeek V4.1 Flash (saldo OpenCode)", (0.30, 1.20, 0.006)),
     "anthropic/claude-opus-5-6": ("Claude Opus 5.6 (Anthropic)", (4.0, 20.0, 0.20)),
     "anthropic/claude-sonnet-5-6": ("Claude Sonnet 5.6 (Anthropic)", (2.0, 10.0, 0.10)),
     "anthropic/claude-haiku-5-5": ("Claude Haiku 5.5 (Anthropic)", (0.10, 0.50, 0.01)),
+    "openai/gpt-6-luna": ("GPT-6 Luna (OpenAI)", (0.10, 0.50, 0.01)),
+    "openai/gpt-6.2-sol": ("GPT-6.2 Sol (OpenAI)", (2.0, 10.0, 0.10)),
+    "gemini/gemini-3.8-flash": ("Gemini 3.8 Flash (Google)", (0.75, 3.75, 0.075)),
+    "groq/openai/gpt-oss-120b": ("GPT-OSS 120B (Groq)", (0.33, 0.71, 0.165)),
+    "openrouter/deepseek/deepseek-v4-flash": ("DeepSeek V4 Flash (OpenRouter)", (0.09, 0.18, 0.018)),
+    "ollama/local": ("Ollama Lokal (offline, tanpa kirim data ke cloud)", None),
+    "custom/default": ("Custom OpenAI-compatible Endpoint", None),
 }
 DEFAULT_MODEL = "opencode-go/deepseek-v4.1-flash"
 DEFAULT_DAILY_LIMIT = 10
+DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
+DEFAULT_OLLAMA_MODEL = "llama3.1"
 MIN_BASE_SCORE = 25          # di bawah ini bidangnya jelas berbeda; tidak perlu dibayar untuk dinilai
 PROMPT_VERSION = "1"
 MAX_TOKENS = 16000
@@ -65,6 +80,11 @@ def split(model: str) -> tuple[str, str]:
     return provider, name
 
 
+def is_local_provider(model: str) -> bool:
+    provider = split(model)[0]
+    return bool(PROVIDERS.get(provider, {}).get("no_key"))
+
+
 def options(cfg: dict) -> dict:
     cfg = cfg or {}
     try:
@@ -74,7 +94,11 @@ def options(cfg: dict) -> dict:
     model, spare = cfg.get("ai_model"), cfg.get("ai_fallback")
     return {"review": cfg.get("ai_review") is True, "letters": cfg.get("ai_letters") is True,
             "model": model if model in MODELS else DEFAULT_MODEL,
-            "fallback": spare if spare in MODELS else "", "daily_limit": limit}
+            "fallback": spare if spare in MODELS else "", "daily_limit": limit,
+            "ollama_url": str(cfg.get("ai_ollama_url") or DEFAULT_OLLAMA_URL).strip().rstrip("/"),
+            "ollama_model": str(cfg.get("ai_ollama_model") or DEFAULT_OLLAMA_MODEL).strip(),
+            "custom_url": str(cfg.get("ai_custom_url") or "").strip().rstrip("/"),
+            "custom_model": str(cfg.get("ai_custom_model") or "").strip()}
 
 
 def same_provider(model: str, fallback: str) -> bool:
@@ -89,8 +113,12 @@ def _key_path(slot: str, model: str):
 
 
 def saved_key(slot: str, model: str) -> str:
+    if not model:
+        return ""
+    if is_local_provider(model):
+        return "ollama"
     try:
-        return _key_path(slot, model).read_text(encoding="utf-8").strip() if model else ""
+        return _key_path(slot, model).read_text(encoding="utf-8").strip()
     except OSError:
         return ""
 
@@ -100,18 +128,52 @@ def clear_keys() -> None:
         path.unlink(missing_ok=True)
 
 
-def save_key(slot: str, model: str, key: str) -> None:
+def _provider_endpoint(provider: str, model_name: str, opt: dict | None = None) -> tuple[dict, str]:
+    """Resolusi info provider (URL dinamis untuk ollama/custom) dan nama model aktual."""
+    info = dict(PROVIDERS[provider])
+    o = opt or options(core.load_config())
+    if provider == "ollama":
+        base = (o.get("ollama_url") or DEFAULT_OLLAMA_URL).rstrip("/")
+        info["url"] = base if base.endswith("/v1") else f"{base}/v1"
+        actual = o.get("ollama_model") or DEFAULT_OLLAMA_MODEL
+        return info, actual
+    if provider == "custom":
+        base = (o.get("custom_url") or "").rstrip("/")
+        if not base:
+            raise AiError("URL Custom OpenAI-compatible belum diisi di Pengaturan > AI.", fatal=True)
+        info["url"] = base if base.endswith("/v1") else f"{base}/v1"
+        actual = o.get("custom_model") or model_name
+        if not actual or actual == "default":
+            raise AiError("Nama model Custom belum diisi di Pengaturan > AI.", fatal=True)
+        return info, actual
+    return info, model_name
+
+
+def _limit(provider: str, n: int) -> dict:
+    """Batas token jawaban; model penalaran OpenAI menolak `max_tokens`."""
+    return {"max_completion_tokens" if provider == "openai" else "max_tokens": n}
+
+
+def save_key(slot: str, model: str, key: str, opt: dict | None = None) -> None:
     """Simpan key setelah dicoba ke providernya."""
     provider, name = split(model)
-    info, key = PROVIDERS[provider], str(key or "").strip()
+    info, actual_name = _provider_endpoint(provider, name, opt)
+    key = str(key or "").strip()
+    if info.get("no_key"):
+        _post(info, "ollama", "key", {"model": actual_name, "max_tokens": 16, "messages": [{"role": "user", "content": "ok"}]})
+        _down_until.pop(slot, None)
+        return
     if not re.fullmatch(info["key"], key):
         raise AiError(f"API key {info['name']} tidak dikenali. Salin ulang seluruh key-nya.")
     if provider == "anthropic":
         c = _anthropic(key)
-        _guard(lambda: c.models.retrieve(name))      # tanpa biaya token
+        _guard(lambda: c.models.retrieve(actual_name))      # tanpa biaya token
     else:
         # daftar model bisa dibuka tanpa key, jadi key dicoba dengan satu permintaan kecil
-        _post(info, key, "key", {"model": name, "max_tokens": 16, "messages": [{"role": "user", "content": "ok"}]})
+        # token penalaran ikut dihitung; dengan batas 16, sebagian model menolak permintaannya
+        n = 16 if provider.startswith("opencode") else 512
+        _post(info, key, "key", {"model": actual_name, **_limit(provider, n),
+                                 "messages": [{"role": "user", "content": "ok"}]})
     core.write_private(_key_path(slot, model), key)
     _down_until.pop(slot, None)
 
@@ -124,7 +186,7 @@ def _ensure_usage(conn: sqlite3.Connection) -> None:
 
 def _record(conn: sqlite3.Connection, kind: str, model: str, n_in: int, n_out: int,
             n_read: int = 0, n_write: int = 0, cost: float | None = None) -> None:
-    price = MODELS[model][1]
+    price = (MODELS.get(model) or (None, None))[1]
     if cost is None and price:                       # tulis cache = 1,25x harga input
         cost = (n_in * price[0] + n_write * price[0] * 1.25 + n_out * price[1] + n_read * price[2]) / 1e6
     _ensure_usage(conn)
@@ -223,14 +285,19 @@ _RUN_ID = uuid.uuid4().hex
 
 def _post(info: dict, key: str, session: str, body: dict) -> dict:
     name = info["name"]
+    headers = {"User-Agent": "AutoApply/1.1"}
+    if key and not info.get("no_key"):
+        headers["Authorization"] = f"Bearer {key}"
     # ID sesi acak per jenis tugas: diwajibkan OpenCode Go, dan membuat cache CV-nya terpakai
-    headers = {"Authorization": f"Bearer {key}", "User-Agent": "AutoApply/1.1",
-               "x-opencode-session": f"ses_{_RUN_ID}_{session}"}
+    if "opencode.ai" in str(info.get("url") or "") or name.startswith("OpenCode"):
+        headers["x-opencode-session"] = f"ses_{_RUN_ID}_{session}"
     for attempt in range(3):
         try:
             r = requests.post(f"{info['url']}/chat/completions", json=body, timeout=TIMEOUT, headers=headers)
         except requests.RequestException as exc:
-            raise AiError(f"Tidak bisa terhubung ke {name}. Periksa internet.", fatal=True) from exc
+            msg = (f"Tidak bisa terhubung ke {name} ({info['url']}). Pastikan server lokal berjalan."
+                   if info.get("no_key") else f"Tidak bisa terhubung ke {name}. Periksa internet.")
+            raise AiError(msg, fatal=True) from exc
         if r.status_code < 500 or attempt == 2:
             break
         time.sleep(2 * (attempt + 1))
@@ -245,27 +312,34 @@ def _post(info: dict, key: str, session: str, body: dict) -> dict:
     if r.status_code == 401:
         raise AiError(f"API key ditolak {name}. Periksa lagi di Pengaturan > AI. {detail}".strip(), fatal=True)
     if r.status_code == 403:
-        raise AiError(f"{name} menolak akses ke model ini. Cek langganan dan Settings > Privacy > Regions: Global. "
-                      f"{detail}".strip(), fatal=True)
+        hint = "Cek langganan dan Settings > Privacy > Regions: Global." if name.startswith("OpenCode") \
+            else "Cek apakah akunmu boleh memakai model ini."
+        raise AiError(f"{name} menolak akses ke model ini. {hint} {detail}".strip(), fatal=True)
     if r.status_code in (402, 429):
         raise AiError(f"Saldo atau batas pemakaian {name} habis. {detail}".strip(), fatal=True)
     raise AiError(f"{name} menolak permintaan ({r.status_code}). {detail}".strip(),
                   fatal=r.status_code < 500, down=True)
 
 
-def _ask_openai(conn, kind, model, key, instructions, context, prompt, schema, effort) -> str:
+def _ask_openai(conn, kind, model, key, instructions, context, prompt, schema, effort,
+                opt: dict | None = None) -> str:
     provider, name = split(model)
+    info, actual_name = _provider_endpoint(provider, name, opt)
     # bagian yang sama untuk semua lowongan ditaruh di depan supaya bisa di-cache providernya
-    data = _post(PROVIDERS[provider], key, kind, {
-        "model": name, "max_tokens": MAX_TOKENS, "response_format": {"type": "json_object"},
-        "reasoning_effort": "low" if effort == "low" else "high",       # DeepSeek: low, high, max
+    payload: dict = {
+        "model": actual_name, **_limit(provider, MAX_TOKENS), "response_format": {"type": "json_object"},
         "messages": [
             {"role": "system", "content": f"{instructions}\n\nJawab hanya dengan satu objek JSON yang sesuai skema "
                                           f"ini:\n{json.dumps(schema, ensure_ascii=False)}\n\n{context}"},
-            {"role": "user", "content": prompt}]})
+            {"role": "user", "content": prompt}],
+    }
+    if provider in ("opencode", "opencode-go"):
+        payload["reasoning_effort"] = "low" if effort == "low" else "high"       # DeepSeek: low, high, max
+    data = _post(info, key, kind, payload)
     usage = data.get("usage") or {}
+    reported_cost = usage.get("cost")
     _record(conn, kind, model, int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0),
-            cost=float(usage.get("cost") or 0))
+            cost=float(reported_cost) if reported_cost is not None else None)
     choice = (data.get("choices") or [{}])[0]
     if choice.get("finish_reason") not in ("stop", None):
         raise AiError(f"AI tidak memberi jawaban yang bisa dipakai ({choice.get('finish_reason')})")
@@ -317,9 +391,11 @@ def _ask(conn: sqlite3.Connection, kind: str, opt: dict, instructions: str, cont
     first: AiError | None = None
     for slot, model, key in slots:
         provider = split(model)[0]
-        ask = _ask_anthropic if provider == "anthropic" else _ask_openai
         try:
-            return _parse(ask(conn, kind, model, key, instructions, context, prompt, schema, effort), properties)
+            raw = (_ask_anthropic(conn, kind, model, key, instructions, context, prompt, schema, effort)
+                   if provider == "anthropic"
+                   else _ask_openai(conn, kind, model, key, instructions, context, prompt, schema, effort, opt=opt))
+            return _parse(raw, properties)
         except AiError as exc:
             if not exc.down:
                 raise

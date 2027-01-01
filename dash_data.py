@@ -12,7 +12,10 @@ import ai
 import core
 import cv_index
 import dash_settings as settings
+import email_sync
 import followup
+import housekeeping
+import interview_prep
 import jobstreet_apply as jsa
 import manual_list
 import outcomes
@@ -27,7 +30,9 @@ ACTION_RESULTS = ("queued", "needs_review", "submit_unconfirmed", "external_site
 REQUEUE_RESULTS = {
     "jobstreet": ("needs_review", *core.RETRYABLE_RESULTS),
     "linkedin": ("queued", "needs_review"),
+    **{p: ("queued", "needs_review", *core.RETRYABLE_RESULTS) for p in ("glints", "dealls", "kalibrr")},
 }
+PORTAL_NAMES = {"linkedin": "LinkedIn", "glints": "Glints", "dealls": "Dealls", "kalibrr": "Kalibrr"}
 PAGE_SIZE = 50
 MIN_MANUAL_SCORE = 58       # lamar manual makan waktu, jadi hanya yang skornya tinggi
 
@@ -35,7 +40,7 @@ MIN_MANUAL_SCORE = 58       # lamar manual makan waktu, jadi hanya yang skornya 
 _LATEST = (
     "SELECT a.id, a.portal, a.job_id, a.applied_at, a.cv_path, a.result, a.evidence,"
     " j.title, j.company, j.location, j.score, j.status AS job_status, j.url AS job_url,"
-    " o.replied_at, o.interview_at, o.rejected_at, o.followups, o.followed_at"
+    f" {outcomes.STAGE_COLS_SQL}, o.followups, o.followed_at, {outcomes.CRM_COLS_SQL}"
     " FROM applications a"
     " JOIN (SELECT MAX(id) AS id FROM applications WHERE result != 'draft'"
     "       GROUP BY portal, job_id) last ON last.id = a.id"
@@ -82,6 +87,9 @@ def _application(row) -> dict:
         "can_requeue": row["result"] in REQUEUE_RESULTS.get(row["portal"], ()),
         "outcome": outcomes.current(row), "followups": row["followups"] or 0,
         "followed": tracker.wkt(row["followed_at"])[:10],
+        "notes": row["notes"] or "", "recruiter": row["recruiter"] or "",
+        "interview_at_sched": row["interview_at_sched"] or "",
+        "salary_offered": row["salary_offered"] or "",
     }
 
 
@@ -198,6 +206,7 @@ def overview(conn) -> dict:
                          " WHERE result='submitted')"),
         "actions": len(actions(conn)),
         "questions": len(open_questions()),
+        "email_suggestions": len(email_sync.list_suggestions(conn)),
         "daily": daily_submitted(conn),
         "min_score": round(min_score),
     }
@@ -347,8 +356,9 @@ def job_action(conn, portal: str, job_id: str, action: str) -> str:
                 or core.processed_result(conn, portal, job_id) not in allowed:
             raise ActionError("Lowongan ini tidak bisa diantrekan lagi")
         core.clear_results(conn, portal, job_id, allowed)
-        msg = ("Masuk antrean lagi. Klik Siapkan LinkedIn di Ringkasan untuk mengisi ulang formulirnya"
-               if portal == "linkedin" else "Masuk antrean lagi. Akan dicoba di proses lamar berikutnya")
+        msg = ("Masuk antrean lagi. Akan dicoba di proses lamar berikutnya" if portal == "jobstreet" else
+               f"Masuk antrean lagi. Klik Siapkan {PORTAL_NAMES.get(portal, portal)} di Ringkasan untuk mengisi "
+               "ulang formulirnya")
     elif action in OUTCOME_ACTIONS or action in FOLLOWUP_ACTIONS:
         if not core.has_submitted(conn, portal, job_id):
             raise ActionError("Lowongan ini belum tercatat terkirim")
@@ -430,3 +440,93 @@ def open_questions() -> list[dict]:
                     "time": tracker.wkt(rec.get("ts")), "pattern": settings.suggest_pattern(q)})
     out.sort(key=lambda r: (r["blocked"], -r["n"]))
     return out
+
+
+# ------------------------------------------------------------------ CRM, Kanban, Prep, Tailor, Email, Housekeeping
+KANBAN_COLUMNS = (
+    ("sent", "Terkirim", ("",)),
+    ("replied", "Dibalas", ("replied",)),
+    ("test", "Psikotes / Tes", ("test",)),
+    ("interview", "Wawancara", ("hr_interview", "user_interview", "interview")),
+    ("offer", "Offering", ("offer",)),
+    ("accepted", "Diterima", ("accepted",)),
+    ("closed", "Ditolak / Ghosted", ("rejected", "ghosted")),
+)
+
+
+def kanban_data(conn) -> dict:
+    """Kelompokkan lamaran terkirim ke kolom Kanban CRM."""
+    apps = applications(conn, "submitted")
+    cols = []
+    for cid, label, stages in KANBAN_COLUMNS:
+        items = [a for a in apps if (a.get("outcome") or "") in stages]
+        cols.append({"id": cid, "label": label, "stages": list(stages), "items": items})
+    return {"columns": cols, "stages": [{"id": k, "label": v} for k, v in outcomes.STAGES.items()]}
+
+
+def save_crm(conn, portal: str, job_id: str, body: dict) -> dict:
+    row = conn.execute("SELECT 1 FROM jobs WHERE portal=? AND job_id=?", (portal, job_id)).fetchone()
+    if row is None:
+        raise ActionError("Lowongan tidak ditemukan")
+    if not core.has_submitted(conn, portal, job_id):
+        raise ActionError("Catatan CRM hanya untuk lamaran yang sudah terkirim")
+    outcomes.set_crm(
+        conn, portal, job_id,
+        notes=body.get("notes") if "notes" in body else None,
+        recruiter=body.get("recruiter") if "recruiter" in body else None,
+        interview_at_sched=body.get("interview_at_sched") if "interview_at_sched" in body else None,
+        salary_offered=body.get("salary_offered") if "salary_offered" in body else None,
+    )
+    if "stage" in body:
+        st = str(body.get("stage") or "")
+        if st and st not in outcomes.STAGES:
+            raise ActionError("Tahap tidak dikenal")
+        outcomes.set_stage(conn, portal, job_id, st)
+    conn.commit()
+    return outcomes.get_crm(conn, portal, job_id)
+
+
+def interview_ics(conn, portal: str, job_id: str) -> tuple[str, str]:
+    row = conn.execute("SELECT *, url AS job_url FROM jobs WHERE portal=? AND job_id=?",
+                       (portal, job_id)).fetchone()
+    if row is None:
+        raise ActionError("Lowongan tidak ditemukan")
+    crm = outcomes.get_crm(conn, portal, job_id)
+    try:
+        ics = outcomes.build_ics(dict(row), crm)
+    except ValueError as exc:
+        raise ActionError(str(exc)) from exc
+    fname = re.sub(r"[^A-Za-z0-9_.-]+", "_", f"wawancara-{portal}-{job_id}.ics")
+    return fname, ics
+
+
+def make_tailored_cv(conn, portal: str, job_id: str) -> dict:
+    try:
+        return tailor.export_tailored_cv(conn, portal, job_id, profile=core.load_profile())
+    except ValueError as exc:
+        raise ActionError(str(exc)) from exc
+
+
+def make_interview_prep(conn, portal: str, job_id: str, use_ai: bool = False) -> dict:
+    try:
+        return interview_prep.generate_prep(conn, portal, job_id, use_ai=use_ai)
+    except ValueError as exc:
+        raise ActionError(str(exc)) from exc
+
+
+def email_suggestions(conn) -> list[dict]:
+    return email_sync.list_suggestions(conn)
+
+
+def handle_email_suggestion(conn, suggestion_id: int, accept: bool) -> str:
+    try:
+        return email_sync.apply_suggestion(conn, int(suggestion_id), accept=accept)
+    except (ValueError, TypeError) as exc:
+        raise ActionError(str(exc)) from exc
+
+
+def run_housekeeping(conn, archive_days: int = 0, prune_days: int = 0) -> dict:
+    archived = housekeeping.archive_stale(conn, archive_days) if archive_days > 0 else 0
+    pruned = housekeeping.prune_screenshots(core.OUT, prune_days) if prune_days > 0 else []
+    return {"archived": archived, "pruned": len(pruned)}
+

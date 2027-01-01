@@ -214,6 +214,66 @@ def _location_ok(location: str, wanted: list[str]) -> bool:
 _JABODETABEK = ("jakarta", "bogor", "depok", "tangerang", "bekasi")
 
 
+_WORK_MODE_PATTERNS = {
+    "remote": re.compile(
+        r"\b(fully remote|remote work|remote-first|work from home|wfh|remote position|remote role|100%\s*remote|"
+        r"remote(?!\s+(?:sensing|control|monitoring|area|site)))\b",
+        re.I,
+    ),
+    "hybrid": re.compile(r"\b(hybrid|hibrida|wfo\s*/\s*wfh|wfh\s*/\s*wfo)\b", re.I),
+    "onsite": re.compile(
+        r"\b(on-?site|onsite|work from office|wfo|di kantor|onsite only|on-site only|not remote|no remote)\b",
+        re.I,
+    ),
+}
+
+_EMP_TYPE_PATTERNS = {
+    "full-time": re.compile(r"\b(full[\s-]*time|penuh\s*waktu|permanent|karyawan\s*tetap)\b", re.I),
+    # "Contract Manager" dan "manajemen kontrak" adalah bidang kerja, bukan tipe kerja
+    "contract": re.compile(
+        r"(?<!legal )(?<!smart )(?<!manajemen )(?<!administrasi )"
+        r"\b(contract(?!s?\s+(?:manage|admin|special|officer|negotiat|analy|engineer|law|legal|review|draft|"
+        r"staff|coordinat|executive|compliance|market|farming|manufactur))|kontrak(?!\s+(?:kerja\s*sama|legal|hukum))|"
+        r"pkwt|fixed[\s-]*term|project[\s-]*based)\b", re.I),
+    "part-time": re.compile(r"\b(part[\s-]*time|paruh\s*waktu)\b", re.I),
+    "internship": re.compile(r"\b(intern|internship|magang)\b", re.I),
+    "freelance": re.compile(r"\b(freelance|freelancer|lepas)\b", re.I),
+}
+
+
+def detect_work_mode(job: dict) -> str:
+    """Deteksi mode kerja lowongan: 'remote', 'hybrid', 'onsite', atau '' bila tidak jelas."""
+    head = " ".join(str(job.get(k) or "") for k in ("location", "title", "snippet"))
+    full = " ".join(str(job.get(k) or "") for k in ("location", "title", "snippet", "description"))
+    if _WORK_MODE_PATTERNS["hybrid"].search(head):
+        return "hybrid"
+    if re.search(r"\b(not remote|no remote|onsite only|on-site only|tidak remote)\b", full, re.I):
+        return "onsite"
+    if _WORK_MODE_PATTERNS["remote"].search(head):
+        return "remote"
+    if _WORK_MODE_PATTERNS["onsite"].search(head):
+        return "onsite"
+    if _WORK_MODE_PATTERNS["hybrid"].search(full):
+        return "hybrid"
+    if re.search(r"\b(fully remote|remote work|remote-first|work from home|wfh|remote position|remote role)\b", full, re.I):
+        return "remote"
+    if _WORK_MODE_PATTERNS["onsite"].search(full):
+        return "onsite"
+    return ""
+
+
+def detect_employment_type(job: dict) -> str:
+    """Deteksi tipe kerja lowongan: 'full-time', 'contract', 'part-time', 'internship', 'freelance', atau ''."""
+    head = " ".join(str(job.get(k) or "") for k in ("title", "snippet"))
+    for etype in ("internship", "freelance", "part-time", "contract", "full-time"):
+        if _EMP_TYPE_PATTERNS[etype].search(head):
+            return etype
+    # deskripsi sering menyebut beberapa tipe ("full-time; membimbing intern; negosiasi contract").
+    # Hasil ini dipakai untuk membuang lowongan, jadi yang tidak pasti dianggap tidak jelas
+    found = [t for t, pat in _EMP_TYPE_PATTERNS.items() if pat.search(str(job.get("description") or ""))]
+    return found[0] if len(found) == 1 else ""
+
+
 def score_job(job: dict, p: dict, now: datetime | None = None) -> tuple[float, str, bool]:
     title_raw = job.get("title") or ""
     title = norm(title_raw)
@@ -226,6 +286,22 @@ def score_job(job: dict, p: dict, now: datetime | None = None) -> tuple[float, s
     bad = dealbreaker_hit(title_raw, p)
     if bad:
         return 0.0, f"dealbreaker: {bad}", True
+
+    blocked_comp = core.company_blocked(job.get("company") or "", p)
+    if blocked_comp:
+        return 0.0, f"perusahaan diblokir: {blocked_comp}", True
+
+    wanted_modes = [str(m).strip().lower() for m in (p.get("work_modes") or []) if str(m).strip()]
+    if wanted_modes:
+        mode = detect_work_mode(job)
+        if mode and mode not in wanted_modes:
+            return 0.0, f"mode kerja tidak cocok ({mode})", True
+
+    wanted_types = [str(t).strip().lower() for t in (p.get("employment_types") or []) if str(t).strip()]
+    if wanted_types:
+        etype = detect_employment_type(job)
+        if etype and etype not in wanted_types:
+            return 0.0, f"tipe kerja tidak cocok ({etype})", True
 
     min_salary = _salary_min(p)
     if min_salary > 0:
@@ -388,9 +464,10 @@ def main() -> int:
     args = ap.parse_args()
 
     p = load_profile()
+    cfg = core.load_config()
     conn = core.connect()
     cvs = load_cvs(conn)
-    texts = cv_texts(conn) if ai.options(core.load_config())["review"] else {}
+    texts = cv_texts(conn) if ai.options(cfg)["review"] else {}
     if cvs:
         print(f"CV terindeks: {len(cvs)} → {', '.join(c['key'] for c in cvs)}")
 
@@ -403,6 +480,12 @@ def main() -> int:
     scored = 0
     for r in rows:
         s, reason, skip = score_job(dict(r), p)
+        if not skip:
+            # status 'skipped' di sini dihitung ulang setiap --rescore, jadi cooldown yang berakhir terbuka lagi
+            why, _ = core.company_skip_reason(
+                conn, r["portal"], r["job_id"], r["company"] or "", r["title"] or "", p, cfg)
+            if why:
+                s, reason, skip = 0.0, why, True
         cv_key, cv_hits = choose_cv(dict(r), cvs, p)
         # kalau sudah ada draft surat lamaran, jangan ganti CV (surat & CV harus sinkron)
         has_draft = conn.execute(

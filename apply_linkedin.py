@@ -670,9 +670,18 @@ def cmd_queue(browser, conn: sqlite3.Connection, limit: int, min_score: float,
         print("kuota harian habis — tidak ada yang diqueue")
         return 0
     rows = queue_candidates(conn, want, min_score, retry_failed, retry_review)
+    profile = core.load_profile()
     print(f"kandidat Easy Apply: {len(rows)}")
     for row in rows:
         title = (row["title"] or "")[:45]
+        skip_reason, permanent = core.company_skip_reason(
+            conn, "linkedin", row["job_id"], row["company"] or "", row["title"] or "", profile, cfg)
+        if skip_reason:
+            print(f"- {title}: skip ({skip_reason})")
+            if permanent:
+                core.record_application(conn, "linkedin", row["job_id"], row["cv_id"], "", "skipped", skip_reason)
+                conn.commit()
+            continue
         letter_file = core.COVERLETTER_DIR / f"linkedin-{row['job_id']}.md"
         letter = core.letter_body(letter_file.read_text(encoding="utf-8")) if letter_file.exists() else ""
         page = None

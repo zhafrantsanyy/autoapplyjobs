@@ -15,6 +15,7 @@ import tempfile
 import unicodedata
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from functools import lru_cache
 from pathlib import Path
 
 import requests
@@ -44,6 +45,8 @@ OUT = HERE / "out"
 CV_DIR = HERE / "cv"
 COVERLETTER_DIR = OUT / "coverletters"
 BRIEF_DIR = OUT / "briefs"
+TAILORED_DIR = OUT / "tailored"
+SECRETS_DIR = HERE / "secrets"
 TEMPLATE_DIR = APP_DIR / "templates"
 USER_FILES = ("profile.yaml", "screening.yaml", "config.yaml")
 
@@ -101,14 +104,37 @@ CREATE TABLE IF NOT EXISTS cvs (
     indexed_at TEXT
 );
 CREATE TABLE IF NOT EXISTS outcomes (
-    portal       TEXT NOT NULL,
-    job_id       TEXT NOT NULL,
-    replied_at   TEXT,
-    interview_at TEXT,
-    rejected_at  TEXT,
-    followups    INTEGER NOT NULL DEFAULT 0,
-    followed_at  TEXT,
+    portal             TEXT NOT NULL,
+    job_id             TEXT NOT NULL,
+    replied_at         TEXT,
+    test_at            TEXT,
+    hr_interview_at    TEXT,
+    user_interview_at  TEXT,
+    interview_at       TEXT,
+    offer_at           TEXT,
+    accepted_at        TEXT,
+    rejected_at        TEXT,
+    ghosted_at         TEXT,
+    followups          INTEGER NOT NULL DEFAULT 0,
+    followed_at        TEXT,
+    notes              TEXT,
+    recruiter          TEXT,
+    interview_at_sched TEXT,
+    salary_offered     TEXT,
     PRIMARY KEY (portal, job_id)
+);
+CREATE TABLE IF NOT EXISTS email_suggestions (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    portal          TEXT NOT NULL,
+    job_id          TEXT NOT NULL,
+    email_id        TEXT NOT NULL UNIQUE,
+    sender          TEXT,
+    subject         TEXT,
+    received_at     TEXT,
+    suggested_stage TEXT NOT NULL,
+    snippet         TEXT,
+    status          TEXT NOT NULL DEFAULT 'pending',
+    created_at      TEXT
 );
 """
 
@@ -121,6 +147,18 @@ _JOB_COLUMNS = {
     "ai_score": "REAL",
     "ai_reason": "TEXT",
     "ai_key": "TEXT",
+}
+_OUTCOME_COLUMNS = {
+    "test_at": "TEXT",
+    "hr_interview_at": "TEXT",
+    "user_interview_at": "TEXT",
+    "offer_at": "TEXT",
+    "accepted_at": "TEXT",
+    "ghosted_at": "TEXT",
+    "notes": "TEXT",
+    "recruiter": "TEXT",
+    "interview_at_sched": "TEXT",
+    "salary_offered": "TEXT",
 }
 
 # hasil di tabel applications yang berarti lowongan sudah diproses
@@ -314,26 +352,37 @@ def _backup_db(conn: sqlite3.Connection) -> str | None:
     return str(bak)
 
 
-def _missing_job_columns(conn: sqlite3.Connection) -> list[tuple[str, str]]:
+def _missing_table_columns(conn: sqlite3.Connection, table: str, expected: dict[str, str]) -> list[tuple[str, str]]:
     row = conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='jobs'"
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
     ).fetchone()
     if not row:
         return []
-    cols = {r[1] for r in conn.execute("PRAGMA table_info(jobs)")}
-    return [(name, ddl) for name, ddl in _JOB_COLUMNS.items() if name not in cols]
+    cols = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+    return [(name, ddl) for name, ddl in expected.items() if name not in cols]
+
+
+def _missing_job_columns(conn: sqlite3.Connection) -> list[tuple[str, str]]:
+    return _missing_table_columns(conn, "jobs", _JOB_COLUMNS)
+
+
+def _missing_outcome_columns(conn: sqlite3.Connection) -> list[tuple[str, str]]:
+    return _missing_table_columns(conn, "outcomes", _OUTCOME_COLUMNS)
 
 
 def migrate(conn: sqlite3.Connection, backup: bool = True) -> None:
     """Migrasi aditif: tambahkan kolom yang belum ada di DB lama (backup dulu)."""
-    missing = _missing_job_columns(conn)
-    if not missing:
+    missing_jobs = _missing_job_columns(conn)
+    missing_outcomes = _missing_outcome_columns(conn)
+    if not missing_jobs and not missing_outcomes:
         return
     if backup and conn.execute("SELECT 1 FROM jobs LIMIT 1").fetchone() is not None:
         if _backup_db(conn) is None:
             print("PERINGATAN: backup DB sebelum migrasi gagal; lanjut migrasi.", file=sys.stderr)
-    for name, ddl in missing:
+    for name, ddl in missing_jobs:
         conn.execute(f"ALTER TABLE jobs ADD COLUMN {name} {ddl}")
+    for name, ddl in missing_outcomes:
+        conn.execute(f"ALTER TABLE outcomes ADD COLUMN {name} {ddl}")
     conn.commit()
 
 
@@ -357,7 +406,7 @@ def connect(db_path=None) -> sqlite3.Connection:
     conn.execute("PRAGMA foreign_keys=ON")
 
     # backup SEBELUM executescript/ALTER bila DB lama butuh migrasi kolom
-    legacy_missing = _missing_job_columns(conn)
+    legacy_missing = _missing_job_columns(conn) or _missing_outcome_columns(conn)
     if legacy_missing:
         has_rows = conn.execute("SELECT 1 FROM jobs LIMIT 1").fetchone() is not None
         if has_rows and _backup_db(conn) is None:
@@ -366,6 +415,133 @@ def connect(db_path=None) -> sqlite3.Connection:
     migrate(conn, backup=False)
     harden_file(path)
     return conn
+
+
+# bentuk badan usaha: bukan bagian dari nama
+_LEGAL_FORMS = re.compile(
+    r"\b(?:pt|cv|ud|tbk|persero|inc|incorporated|ltd|limited|llc|llp|corp|corporation|"
+    r"co|company|pte|sdn|bhd|gmbh|plc|sa|bv)\b",
+)
+_TRAILING_REGION = re.compile(r"(?: (?:group|indonesia))+$")
+# kata umum: "Bank Indonesia" bukan "Bank", "Media Group" bukan "Media"
+_GENERIC_NAMES = frozenset(
+    "bank media asuransi rumah sakit yayasan universitas politeknik sekolah hotel klinik koperasi toko "
+    "digital global solusi teknologi tech power pos kereta api energi logistik konsultan kimia semen".split()
+)
+# nama samaran portal: dua lowongan "Private Advertiser" belum tentu dari perusahaan yang sama
+_ANONYMOUS = frozenset((
+    "private advertiser", "confidential", "anonymous", "company confidential", "confidential company",
+    "perusahaan dirahasiakan", "dirahasiakan", "rahasia", "perusahaan rahasia", "nama perusahaan dirahasiakan",
+))
+
+
+@lru_cache(maxsize=16384)
+def _company_core(name: str) -> str:
+    """Nama tanpa badan usaha: 'PT Bank Indonesia (Persero)' jadi 'bank indonesia'."""
+    raw = norm(name)
+    return re.sub(r"\s+", " ", _LEGAL_FORMS.sub(" ", raw)).strip() or raw
+
+
+@lru_cache(maxsize=16384)
+def normalize_company(name: str) -> str:
+    """Normalisasi nama perusahaan untuk blacklist, cooldown, dan deduplikasi lintas portal."""
+    base = _company_core(name)
+    short = _TRAILING_REGION.sub("", base)
+    if all(w in _GENERIC_NAMES or w in ("group", "indonesia") for w in short.split()):
+        return base
+    return short
+
+
+def _company_known(name: str) -> bool:
+    return bool(norm(name)) and norm(name) not in _ANONYMOUS and _company_core(name) not in _ANONYMOUS
+
+
+@lru_cache(maxsize=16384)
+def normalize_job_key(company: str, title: str) -> tuple[str, str]:
+    """Kunci normalisasi (perusahaan, judul) untuk mendeteksi lowongan ganda lintas portal."""
+    return normalize_company(company), norm(title)
+
+
+def company_blocked(company: str, profile: dict) -> str | None:
+    """Return pola perusahaan yang memblokir `company` dari profile['exclude_companies'], atau None."""
+    comp = _company_core(company or "")
+    if not comp:
+        return None
+    for bad in (profile or {}).get("exclude_companies") or []:
+        b = str(bad or "").strip()
+        if norm(b) and (phrase_in(_company_core(b), comp) or normalize_company(b) == normalize_company(company)):
+            return b
+    return None
+
+
+def find_cross_portal_duplicate(conn: sqlite3.Connection, portal: str, job_id: str,
+                                company: str, title: str) -> dict | None:
+    """Cek apakah lowongan identik (perusahaan + judul sama) di portal lain sudah dilamar/diantrekan."""
+    key = normalize_job_key(company or "", title or "")
+    if not key[0] or not key[1] or not _company_known(company):
+        return None
+    rows = conn.execute(
+        "SELECT DISTINCT j.portal, j.job_id, j.company, j.title, a.result"
+        " FROM applications a JOIN jobs j ON j.portal=a.portal AND j.job_id=a.job_id"
+        " WHERE a.result IN ('submitted','submit_unconfirmed','queued')"
+        "   AND j.portal != ?",
+        (portal,),
+    ).fetchall()
+    hits = [r for r in rows if normalize_job_key(r["company"] or "", r["title"] or "") == key]
+    if not hits:
+        return None
+    # yang sudah terkirim lebih menentukan daripada yang baru mengantre
+    best = min(hits, key=lambda r: r["result"] == "queued")
+    return {"portal": best["portal"], "job_id": best["job_id"], "result": best["result"]}
+
+
+def int_setting(cfg: dict | None, key: str, default: int = 0) -> int:
+    """Angka bulat >= 0 dari config.yaml; isi yang tidak masuk akal = default."""
+    raw = (cfg or {}).get(key)
+    try:
+        return default if raw is None or raw == "" else max(0, int(float(raw)))
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def company_in_cooldown(conn: sqlite3.Connection, company: str, cfg: dict,
+                        exclude_portal: str = "", exclude_job_id: str = "") -> str | None:
+    """Return alasan jika perusahaan sedang dalam masa cooldown lamaran, atau None."""
+    days = int_setting(cfg, "company_cooldown_days")
+    if days <= 0 or not _company_known(company):
+        return None
+    target = normalize_company(company)
+    cap = max(1, int_setting(cfg, "max_per_company"))
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
+    rows = conn.execute(
+        "SELECT DISTINCT j.portal, j.job_id, j.company"
+        " FROM applications a JOIN jobs j ON j.portal=a.portal AND j.job_id=a.job_id"
+        " WHERE a.result IN ('submitted','submit_unconfirmed','queued')"
+        "   AND a.applied_at >= ?"
+        "   AND NOT (j.portal=? AND j.job_id=?)",
+        (since, exclude_portal, exclude_job_id),
+    ).fetchall()
+    hits = sum(1 for r in rows if normalize_company(r["company"] or "") == target)
+    if hits >= cap:
+        return f"cooldown perusahaan ({hits} lamaran dalam {days} hari)"
+    return None
+
+
+def company_skip_reason(conn: sqlite3.Connection, portal: str, job_id: str, company: str, title: str,
+                        profile: dict, cfg: dict) -> tuple[str, bool]:
+    """Alasan melewati lowongan karena perusahaannya → (alasan, permanen); ('', False) = boleh dilamar.
+
+    Hanya alasan permanen yang boleh dicatat sebagai 'skipped'. Cooldown akan berakhir dan antrean
+    di portal lain bisa dibatalkan; kalau dicatat, lowongannya tidak pernah dicoba lagi.
+    """
+    blocked = company_blocked(company, profile)
+    if blocked:
+        return f"perusahaan diblokir: {blocked}", True
+    if (cfg or {}).get("dedup_cross_portal", True) is not False:
+        dup = find_cross_portal_duplicate(conn, portal, job_id, company, title)
+        if dup:
+            return f"duplikat lintas portal ({dup['portal']}:{dup['job_id']})", dup["result"] != "queued"
+    return company_in_cooldown(conn, company, cfg, portal, job_id) or "", False
 
 
 def record_application(conn: sqlite3.Connection, portal: str, job_id: str, cv_key: str,
@@ -602,7 +778,7 @@ def capture(page, path) -> None:
 
 # ------------------------------------------------------------------ path util
 def ensure_out_dirs() -> None:
-    for p in (DATA_DIR, OUT, COVERLETTER_DIR, BRIEF_DIR, CV_DIR):
+    for p in (DATA_DIR, OUT, COVERLETTER_DIR, BRIEF_DIR, TAILORED_DIR, CV_DIR):
         p.mkdir(parents=True, exist_ok=True, mode=0o700)
 
 
@@ -906,7 +1082,8 @@ def validate_setup_details(profile: dict | None, screen: dict | None,
         cfg = cfg or {}
         for key in ("max_pages", "max_pages_linkedin", "jobstreet_pages", "daily_apply_limit",
                     "linkedin_request_delay", "search_max_age_days", "min_apply_score",
-                    "linkedin_queue_limit"):
+                    "linkedin_queue_limit", "company_cooldown_days", "max_per_company",
+                    "housekeeping_archive_days", "housekeeping_prune_days"):
             if key in cfg and cfg[key] is not None:
                 try:
                     if float(cfg[key]) < 0:
@@ -920,7 +1097,7 @@ def validate_setup_details(profile: dict | None, screen: dict | None,
             problems.append(("config", "config.yaml: 'portals' harus berupa list"))
         elif isinstance(portals, (list, tuple)):
             for portal in portals:
-                if portal not in ("linkedin", "kalibrr", "dealls", "karirhub", "himalayas", "jobstreet"):
+                if portal not in ("linkedin", "glints", "kalibrr", "dealls", "karirhub", "himalayas", "jobstreet"):
                     problems.append(("config", f"config.yaml: portal tidak dikenal: {portal}"))
     return problems
 

@@ -47,7 +47,7 @@ const act = (fn) => async (ev) => {
   btn.disabled = true;
   try { await fn(ev); } catch (e) { toast(e.message, true); } finally { btn.disabled = false; }
 };
-const PORTAL = { jobstreet: "JobStreet", linkedin: "LinkedIn", dealls: "Dealls", kalibrr: "Kalibrr", karirhub: "Karirhub", himalayas: "Himalayas" };
+const PORTAL = { jobstreet: "JobStreet", linkedin: "LinkedIn", glints: "Glints", dealls: "Dealls", kalibrr: "Kalibrr", karirhub: "Karirhub", himalayas: "Himalayas" };
 const portal = (p) => PORTAL[p] || p;
 const score = (n) => (n === null || n === undefined ? "" : Math.round(n));
 const empty = (...t) => h("div", { class: "empty" }, ...t);
@@ -298,8 +298,9 @@ function ringkasan() {
       h("p", { class: "small muted" }, "Cari saja dan Uji coba tidak mengirim lamaran apa pun."),
       scheduleLine(o.schedule),
       h("details", {}, h("summary", {}, "Jalankan satu langkah"), h("div", { class: "row steps-one" },
-        [["jobstreet_search", "Cari JobStreet"], ["discover", "Cari portal lain"], ["enrich", "Deskripsi LinkedIn"], ["jobstreet_detail", "Deskripsi JobStreet"], ["rescore", "Nilai ulang"], ["coverletter", "Buat surat"], ["linkedin_probe", "Cek Easy Apply"], ["linkedin_queue", "Siapkan LinkedIn"]]
-          .map(([a, l]) => h("button", { class: "sm", "data-run": true, onclick: act(() => start(a)) }, l)))),
+        [["jobstreet_search", "Cari JobStreet"], ["discover", "Cari portal lain"], ["enrich", "Deskripsi LinkedIn"], ["jobstreet_detail", "Deskripsi JobStreet"], ["rescore", "Nilai ulang"], ["coverletter", "Buat surat"], ["linkedin_probe", "Cek Easy Apply"], ["linkedin_queue", "Siapkan LinkedIn"], ["email_sync", "Pindai Email"], ["housekeeping", "Pemeliharaan"]]
+          .map(([a, l]) => h("button", { class: "sm", "data-run": true, onclick: act(() => start(a)) }, l)),
+        ["glints", "dealls", "kalibrr"].map((p) => h("button", { class: "sm", "data-run": true, onclick: act(() => start("portal_queue", { job_id: p })) }, `Siapkan ${portal(p)}`)))),
       h("p", { id: "run-empty", class: "muted small" }, "Belum ada proses sejak dashboard dibuka. Langkah dan log akan muncul di sini."),
       h("div", { id: "run-detail", class: "card-head" }, h("ul", { class: "steps wide", id: "run-steps" }), h("pre", { class: "log", id: "run-log", tabindex: 0, "aria-label": "Log proses" }))),
     h("section", { class: "card" },
@@ -349,6 +350,21 @@ function skillBox(k) {
   return h("div", { class: "skills" }, h("h2", {}, "Skill di iklan dan CV-mu"),
     part("Ada di CV", k.matched), part("Ada di profil, belum tertulis di CV", k.unwritten), part("Tidak ada di CV maupun profil", k.missing));
 }
+function showTextDialog(title, subtitle, text) {
+  dialog("", h("div", { class: "card-head" }, h("div", {}, h("h2", {}, title), subtitle ? h("p", { class: "small muted" }, subtitle) : null), closeBtn()),
+    h("div", { class: "prose" }, text),
+    h("div", { class: "row" }, h("button", { class: "sm primary", onclick: act(async () => { await navigator.clipboard.writeText(text); toast("Teks disalin"); }) }, "Salin teks"), closeBtn()));
+}
+async function openTailor(p, id) {
+  const r = await api("/api/cv/tailor", { portal: p, job_id: id });
+  toast(r.message);
+  showTextDialog("CV Tailored (Anti-Halusinasi)", r.docx_path ? `Tersimpan di: ${r.docx_path}` : `Tersimpan di: ${r.md_path}`, r.markdown);
+}
+async function openPrep(p, id) {
+  const r = await api("/api/prep", { portal: p, job_id: id, use_ai: false });
+  toast(r.message);
+  showTextDialog("Lembar Persiapan Wawancara", `Tersimpan di: ${r.path}`, r.markdown);
+}
 async function openJob(p, id, refresh) {
   const j = await api("/api/job?" + new URLSearchParams({ portal: p, id }));
   const doAct = (action) => act(async () => {
@@ -360,6 +376,8 @@ async function openJob(p, id, refresh) {
     h("div", { class: "row" }, jobChip(j.status), j.score === null ? null : h("span", { class: "small" }, `Skor ${score(j.score)}`), j.cv ? h("span", { class: "small muted" }, `CV: ${j.cv}`) : null),
     j.reason ? h("p", { class: "small muted" }, j.reason) : null,
     h("div", { class: "row" }, j.url ? h("a", { class: "btn", href: j.url, target: "_blank", rel: "noopener noreferrer" }, "Buka lowongan") : null,
+      j.cv ? h("button", { onclick: act(() => openTailor(p, id)) }, "Buat CV Tailored") : null,
+      h("button", { onclick: act(() => openPrep(p, id)) }, "Prep Wawancara"),
       j.status === "applied" ? null : h("button", { onclick: doAct("applied") }, "Sudah saya lamar"),
       j.status === "archived" ? h("button", { onclick: doAct("restore") }, "Kembalikan") : j.status === "applied" ? null : h("button", { onclick: doAct("archive") }, "Lewati"), closeBtn()),
     j.history.length ? h("div", {}, h("h2", {}, "Riwayat"), h("ul", { class: "steps" }, j.history.map((x) => h("li", {}, h("span"), h("span", {}, x.label, h("span", { class: "small muted" }, "  " + x.time)),
@@ -370,45 +388,115 @@ async function openJob(p, id, refresh) {
 }
 
 // ------------------------------------------------------------ lamaran
-const APP_TABS = [["tindakan", "Perlu tindakan", "actions"], ["terkirim", "Terkirim", "submitted"], ["followup", "Waktunya follow up", "followup"], ["balasan", "Balasan", "outcomes"], ["gagal", "Gagal", "failed"], ["semua", "Semua", ""]];
+const APP_TABS = [["tindakan", "Perlu tindakan", "actions"], ["terkirim", "Terkirim", "submitted"], ["kanban", "Kanban", "kanban"], ["followup", "Waktunya follow up", "followup"], ["balasan", "Balasan", "outcomes"], ["gagal", "Gagal", "failed"], ["semua", "Semua", ""]];
 const HINT = {
-  queued: "Formulir sudah terisi. Cek screenshot, lalu kirim. Tab Chrome-nya sudah tertutup? Klik Siapkan ulang.",
-  needs_review: "Ada pertanyaan tanpa jawaban, atau tab LinkedIn-nya tertutup. Jawab di menu Pertanyaan, coba ulang, atau isi sendiri.",
-  submit_unconfirmed: "Bot sudah menekan kirim tetapi tidak bisa memastikan hasilnya. Cek di situsnya.",
-  external_site: "Lamaran dilakukan di situs perusahaan, jadi harus kamu isi sendiri.",
+  queued: "Formulir sudah terisi. Cek screenshot, lalu kirim. Untuk Glints, Dealls, dan Kalibrr, kirim sendiri di tab Chrome-nya lalu klik Sudah saya lamar. Tab-nya sudah tertutup? Klik Siapkan ulang.",
+  needs_review: "Ada pertanyaan tanpa jawaban, atau tab-nya tertutup. Jawab di menu Pertanyaan, coba ulang, atau isi sendiri.",
+  submit_unconfirmed: "Bot sudah menekan kirim tetapi tidak bisa memastikan hasilnya. Cek di situsnya atau pindai email.",
+  external_site: "Lamaran di situs perusahaan / portal lain. Bisa dibantu Isi otomatis ATS di Chrome, lalu kamu cek & Submit.",
 };
+const OUTCOME = [
+  ["no_reply", "Belum ada kabar"], ["replied", "Dibalas"], ["test", "Psikotes / Tes"],
+  ["hr_interview", "Wawancara HR"], ["user_interview", "Wawancara User"], ["interview", "Wawancara"],
+  ["offer", "Offering"], ["accepted", "Diterima"], ["rejected", "Ditolak"], ["ghosted", "Ghosted"],
+];
+function openCrm(a, onDone) {
+  const stageSel = h("select", { name: "stage" }, OUTCOME.map(([v, l]) => h("option", { value: v === "no_reply" ? "" : v, selected: (v === "no_reply" ? "" : v) === (a.outcome || "") }, l)));
+  const rec = h("input", { name: "recruiter", value: a.recruiter || "", placeholder: "Nama HR, email, atau link meeting" });
+  const sched = h("input", { name: "interview_at_sched", type: "datetime-local", value: (a.interview_at_sched || "").slice(0, 16) });
+  const sal = h("input", { name: "salary_offered", value: a.salary_offered || "", placeholder: "Contoh: Rp 12.000.000" });
+  const notes = h("textarea", { name: "notes", value: a.notes || "", placeholder: "Catatan wawancara, pertanyaan, feedback..." });
+  const save = act(async () => {
+    const r = await api("/api/crm", { portal: a.portal, job_id: a.job_id, stage: stageSel.value, recruiter: rec.value, interview_at_sched: sched.value, salary_offered: sal.value, notes: notes.value });
+    toast(r.message);
+    $("modal").close();
+    if (onDone) await onDone();
+  });
+  const icsHref = `/api/ics?${new URLSearchParams({ portal: a.portal, id: a.job_id })}`;
+  dialog("", h("div", { class: "card-head" }, h("div", {}, h("h2", {}, `CRM: ${a.title}`), h("p", { class: "small muted" }, `${a.company} · ${portal(a.portal)}`)), closeBtn()),
+    h("div", { class: "grid2" },
+      field("Tahap lamaran", stageSel), field("Kontak rekruter / link", rec),
+      field("Jadwal wawancara (WIB)", sched, "Isi lalu simpan untuk mengunduh file kalender (.ics)."), field("Tawaran gaji", sal),
+      field("Catatan", notes, "", true)),
+    h("div", { class: "row" },
+      h("button", { class: "primary", onclick: save }, "Simpan CRM"),
+      a.interview_at_sched ? h("a", { class: "btn sm", href: icsHref }, "Unduh Kalender (.ics)") : null,
+      h("button", { class: "sm", onclick: act(() => openPrep(a.portal, a.job_id)) }, "Prep Wawancara"),
+      closeBtn()));
+}
 async function lamaran(sub) {
   const tab = APP_TABS.find((t) => t[0] === sub) || APP_TABS[0];
-  const { rows } = tab[2] === "outcomes" ? { rows: [] } : await api("/api/applications?kind=" + tab[2]);
+  const { rows } = ["outcomes", "kanban"].includes(tab[2]) ? { rows: [] } : await api("/api/applications?kind=" + tab[2]);
+  const suggestions = tab[2] === "actions" ? (await api("/api/email/suggestions")).rows : [];
   const xls = h("button", { onclick: act(async () => {
     const url = URL.createObjectURL(await api("/api/export", new Blob(["{}"]), "blob"));
     h("a", { href: url, download: "lamaran-autoapply.xlsx" }).click();
     setTimeout(() => URL.revokeObjectURL(url), 10000);
   }) }, "Unduh Excel");
-  const body = tab[2] === "outcomes" ? outcomeStats(await api("/api/outcomes")) : !rows.length ? empty({ actions: "Tidak ada yang perlu ditindaklanjuti.", submitted: "Belum ada lamaran terkirim.", followup: "Tidak ada lamaran yang perlu di-follow up sekarang.", failed: "Tidak ada lamaran gagal.", "": "Belum ada lamaran." }[tab[2]])
-    : tab[2] === "actions" ? actionList(rows) : tab[2] === "followup" ? followList(rows) : appList(rows);
-  return [head("Lamaran", "", xls), tabs("lamaran", APP_TABS, tab[0]), h("section", { class: "card" }, body)];
+  const scanBtn = h("button", { onclick: act(async () => { toast((await api("/api/email/scan", {})).message); await reload(); }) }, "Pindai Email");
+  let body;
+  if (tab[2] === "outcomes") body = outcomeStats(await api("/api/outcomes"));
+  else if (tab[2] === "kanban") body = kanbanView(await api("/api/kanban"));
+  else if (tab[2] === "actions") body = (!rows.length && !suggestions.length) ? empty("Tidak ada yang perlu ditindaklanjuti.") : actionList(rows, suggestions);
+  else if (!rows.length) body = empty({ submitted: "Belum ada lamaran terkirim.", followup: "Tidak ada lamaran yang perlu di-follow up sekarang.", failed: "Tidak ada lamaran gagal.", "": "Belum ada lamaran." }[tab[2]]);
+  else body = tab[2] === "followup" ? followList(rows) : appList(rows);
+  return [head("Lamaran", "", scanBtn, xls), tabs("lamaran", APP_TABS, tab[0]), h("section", { class: "card" }, body)];
+}
+function kanbanView(kb) {
+  const total = kb.columns.reduce((s, c) => s + c.items.length, 0);
+  if (!total) return empty("Belum ada lamaran terkirim untuk ditampilkan di Kanban.");
+  return h("div", { class: "kanban" }, kb.columns.map((col) => h("div", { class: "kcol" },
+    h("div", { class: "kcol-head" }, h("span", {}, col.label), h("span", { class: "count" }, col.items.length)),
+    col.items.length ? col.items.map((a) => {
+      const sel = h("select", { "aria-label": "Ubah tahap " + a.title, onchange: async () => {
+        sel.disabled = true;
+        try { toast((await api("/api/job", { portal: a.portal, job_id: a.job_id, action: sel.value })).message); await render(); }
+        catch (e) { toast(e.message, true); sel.disabled = false; }
+      } }, OUTCOME.map(([v, l]) => h("option", { value: v, selected: v === (a.outcome || "no_reply") }, l)));
+      return h("div", { class: "kcard" },
+        h("button", { class: "link", onclick: act(() => openJob(a.portal, a.job_id, render)) }, a.title),
+        h("div", { class: "small muted" }, `${a.company} · ${portal(a.portal)}`),
+        a.interview_at_sched ? h("div", { class: "small" }, `Jadwal: ${a.interview_at_sched.replace("T", " ")}`) : null,
+        a.notes ? h("div", { class: "small muted" }, a.notes.slice(0, 70)) : null,
+        sel,
+        h("div", { class: "row" },
+          h("button", { class: "sm", onclick: () => openCrm(a, render) }, "Catatan CRM"),
+          h("button", { class: "sm", onclick: act(() => openPrep(a.portal, a.job_id)) }, "Prep")));
+    }) : h("p", { class: "small muted" }, "Kosong"))));
 }
 const reload = async () => { await loadOverview(); await render(); };
 const jobAct = (a, action) => act(async () => { toast((await api("/api/job", { portal: a.portal, job_id: a.job_id, action })).message); await reload(); });
-const requeueBtn = (a) => (a.can_requeue ? h("button", { class: "sm", onclick: jobAct(a, "requeue") }, a.portal === "linkedin" ? "Siapkan ulang" : "Antrekan lagi") : null);
+const requeueBtn = (a) => (a.can_requeue ? h("button", { class: "sm", onclick: jobAct(a, "requeue") }, a.portal === "jobstreet" ? "Antrekan lagi" : "Siapkan ulang") : null);
 const titleCell = (a) => h("div", {}, h("button", { class: "link", onclick: act(() => openJob(a.portal, a.job_id, render)) }, a.title),
   h("div", { class: "small muted" }, [a.company, a.location, portal(a.portal), a.score === null ? "" : `skor ${score(a.score)}`].filter(Boolean).join(" · ")));
-function actionList(rows) {
+function emailSuggestionBox(list) {
+  if (!list || !list.length) return null;
+  const decide = (id, accept) => act(async () => { toast((await api("/api/email/suggestion", { id, accept })).message); await reload(); });
+  return h("div", { class: "actions" }, h("div", { class: "card-head" },
+    h("div", {}, h("h2", {}, `Usulan kabar dari email (${list.length})`), h("p", { class: "small muted" }, "Hasil pemindaian email read-only. Periksa sebelum diterapkan."))),
+    h("div", { class: "scroll" }, h("table", {}, h("tbody", {}, list.map((s) => h("tr", {},
+      h("td", { class: "title" }, h("b", {}, `${s.title} — ${s.company}`), h("div", { class: "small" }, `Usulan: ${s.stage_label}`),
+        h("div", { class: "small muted" }, `${s.subject} (${s.sender})`)),
+      h("td", { class: "act" }, h("div", { class: "row" },
+        h("button", { class: "sm primary", onclick: decide(s.id, true) }, "Terapkan"),
+        h("button", { class: "sm", onclick: decide(s.id, false) }, "Abaikan")))))))));
+}
+function actionList(rows, suggestions) {
   const groups = Object.keys(HINT).map((k) => [k, rows.filter((r) => r.result === k)]).filter((g) => g[1].length);
-  return groups.map(([k, list]) => h("div", { class: "actions" }, h("div", { class: "card-head" },
+  return [emailSuggestionBox(suggestions), ...groups.map(([k, list]) => h("div", { class: "actions" }, h("div", { class: "card-head" },
     h("div", {}, h("h2", {}, `${list[0].label.replace(/ \(.*/, "")} (${list.length})`), h("p", { class: "small muted" }, HINT[k])),
-    k === "queued" && list.length > 1 ? h("button", { class: "primary", "data-run": true, onclick: act(() => sendAll(list)) }, "Kirim semua") : null),
+    k === "queued" && list.filter((a) => a.portal === "linkedin").length > 1 ? h("button", { class: "primary", "data-run": true, onclick: act(() => sendAll(list.filter((a) => a.portal === "linkedin"))) }, "Kirim semua") : null),
     h("div", { class: "scroll" }, h("table", {}, h("tbody", {}, list.map((a) => h("tr", {}, h("td", { class: "title" }, titleCell(a)), h("td", { class: "act" }, h("div", { class: "row" },
       a.shot ? h("button", { class: "sm", onclick: () => showShot(a.id) }, "Screenshot") : null,
-      k === "queued" ? h("button", { class: "sm primary", "data-run": true, onclick: act(async () => {
+      k === "queued" && a.portal === "linkedin" ? h("button", { class: "sm primary", "data-run": true, onclick: act(async () => {
         if (await confirmBox("Kirim lamaran ini?", [`${a.title}, ${a.company}`, "Lamaran dikirim ke perusahaan atas namamu dan tidak bisa ditarik dari sini."], "Kirim lamaran")) await start("approve", { job_id: a.job_id });
       }) }, "Kirim lamaran") : h("a", { class: "btn sm", href: a.url, target: "_blank", rel: "noopener noreferrer" }, "Buka lowongan"),
+      k === "external_site" && ["glints", "dealls", "kalibrr"].includes(a.portal) ? h("button", { class: "sm", "data-run": true, onclick: act(() => start("portal_prepare", { job_id: `${a.portal}:${a.job_id}` })) }, "Siapkan di Chrome") : null,
+      k === "external_site" ? h("button", { class: "sm", "data-run": true, onclick: act(() => start("ats_autofill", { job_id: `${a.portal}:${a.job_id}` })) }, "Isi otomatis ATS") : null,
       requeueBtn(a),
-      k === "queued" ? null : h("button", { class: "sm", onclick: jobAct(a, "applied") }, "Sudah saya lamar"),
-      h("button", { class: "sm", onclick: jobAct(a, "archive") }, "Lewati")))))))))) ;
+      k === "queued" && a.portal === "linkedin" ? null : h("button", { class: "sm", onclick: jobAct(a, "applied") }, "Sudah saya lamar"),
+      h("button", { class: "sm", onclick: jobAct(a, "archive") }, "Lewati"))))))))))].filter(Boolean);
 }
-const OUTCOME = [["no_reply", "Belum ada kabar"], ["replied", "Dibalas"], ["interview", "Wawancara"], ["rejected", "Ditolak"]];
 function outcomeCell(a) {
   if (a.result !== "submitted") return h("td");
   const sel = h("select", { class: "sm", "aria-label": "Kabar dari " + (a.company || a.title), onchange: async () => {
@@ -443,15 +531,30 @@ function outcomeStats(st) {
 }
 const appTable = (rows) => h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Lowongan"), h("th", {}, "Status"), rows.some((a) => a.result === "submitted") ? h("th", {}, "Kabar") : null, h("th", {}, "Waktu (WIB)"), h("th", {}, "CV"), h("th", {}))),
   h("tbody", {}, rows.map((a) => h("tr", {}, h("td", { class: "title" }, titleCell(a)), h("td", {}, h("span", { class: "chip " + (TONE[a.result] ?? "critical") }, a.label)),
-    rows.some((x) => x.result === "submitted") ? outcomeCell(a) : null, h("td", { class: "nowrap" }, a.time), h("td", { class: "small" }, a.cv), h("td", { class: "act" }, h("div", { class: "row" }, a.shot ? h("button", { class: "sm", onclick: () => showShot(a.id) }, "Screenshot") : null,
+    rows.some((x) => x.result === "submitted") ? outcomeCell(a) : null, h("td", { class: "nowrap" }, a.time), h("td", { class: "small" }, a.cv), h("td", { class: "act" }, h("div", { class: "row" },
+      a.result === "submitted" ? h("button", { class: "sm", onclick: () => openCrm(a, render) }, a.notes || a.interview_at_sched ? "CRM *" : "CRM") : null,
+      a.shot ? h("button", { class: "sm", onclick: () => showShot(a.id) }, "Screenshot") : null,
       requeueBtn(a))))))));
 const followList = (rows) => [h("p", { class: "small muted" }, "Salin pesannya lalu kirim sendiri lewat email atau LinkedIn. Cukup sekali, maksimal dua kali dengan jeda seminggu. Kalau sudah dibalas, catat kabarnya supaya lamarannya tidak muncul lagi di sini."),
   h("div", {}, rows.map((r) => h("details", {}, h("summary", {}, `${r.title}, ${r.company} (${r.days} hari lalu${r.followups ? ", sudah di-follow up 1x" : ""})`),
     h("div", { class: "dlg" }, h("div", { class: "prose" }, r.text), h("div", {}, h("button", { class: "sm", onclick: act(async () => { await navigator.clipboard.writeText(r.text); toast("Pesan disalin"); }) }, "Salin pesan"), " ",
       h("button", { class: "sm", onclick: jobAct(r, "followed_up") }, "Sudah saya follow up"), " ",
-      OUTCOME.slice(1).map(([v, l]) => [h("button", { class: "sm", onclick: jobAct(r, v) }, l), " "]))))))];
+      OUTCOME.slice(1, 4).map(([v, l]) => [h("button", { class: "sm", onclick: jobAct(r, v) }, l), " "]))))))];
 
 // ------------------------------------------------------------ pertanyaan
+function ruleTesterCard() {
+  const input = h("input", { placeholder: "Tempel contoh pertanyaan, mis. Berapa ekspektasi gaji kamu?", "aria-label": "Uji teks pertanyaan" });
+  const out = h("div", { class: "small" });
+  const runTest = act(async () => {
+    const r = await api("/api/screening/test", { question: input.value });
+    out.replaceChildren(h("div", { class: "notice" + (r.status === "blocked" ? " bad" : "") },
+      h("b", {}, r.status === "matched" ? `Terjawab: "${r.answer}"` : r.status === "blocked" ? "Diblokir (wajib manual)" : "Tidak terjawab (bot berhenti)"),
+      h("p", { class: "small muted" }, r.note + (r.pattern ? ` Pola: ${r.pattern}` : ""))));
+  });
+  return h("section", { class: "card" }, h("h2", {}, "Uji aturan screening"),
+    h("p", { class: "small muted" }, "Cek apakah pertanyaan tertentu akan dijawab bot atau dihentikan oleh screening.yaml."),
+    h("div", { class: "qa" }, input, h("button", { class: "sm", onclick: runTest }, "Uji")), out);
+}
 async function pertanyaan() {
   const { rows, ai } = await api("/api/questions");
   const open = rows.filter((r) => !r.blocked), manual = rows.filter((r) => r.blocked);
@@ -479,6 +582,7 @@ async function pertanyaan() {
     return row;
   };
   return [head("Pertanyaan", "Bot berhenti di pertanyaan yang belum punya jawaban. Jawab sekali, dipakai seterusnya."),
+    ruleTesterCard(),
     open.length ? open.map(item) : h("section", { class: "card" }, empty("Tidak ada pertanyaan yang menunggu jawaban.")),
     open.length ? h("p", { class: "small muted" }, "Setelah dijawab, lowongan yang tertahan dicoba lagi otomatis di proses lamar berikutnya.") : null,
     manual.length ? h("section", { class: "card" }, h("h2", {}, "Selalu dijawab manual"), h("p", { class: "small muted" }, "Data pribadi atau topik legal. Bot sengaja tidak menjawabnya."), h("ul", {}, manual.map((r) => h("li", {}, r.q)))) : null,
@@ -486,7 +590,7 @@ async function pertanyaan() {
 }
 
 // ------------------------------------------------------------ pengaturan
-const SET_TABS = [["profil", "Profil"], ["jawaban", "Jawaban lamaran"], ["cv", "CV"], ["pencarian", "Pencarian dan batas"], ["jadwal", "Jadwal"], ["ai", "AI"], ["aturan", "Semua aturan jawaban"]];
+const SET_TABS = [["profil", "Profil"], ["jawaban", "Jawaban lamaran"], ["cv", "CV"], ["pencarian", "Pencarian dan batas"], ["jadwal", "Jadwal"], ["ai", "AI"], ["alat", "Notifikasi & Pemeliharaan"], ["aturan", "Semua aturan jawaban"]];
 let uid = 0;
 function field(label, control, hint, wide) {
   const id = "f" + ++uid;
@@ -554,6 +658,11 @@ function gapBox(rows) {
 }
 const SETTINGS = {
   profil({ profile: p }) {
+    const modes = [["remote", "Remote"], ["hybrid", "Hybrid"], ["onsite", "Onsite / WFO"]];
+    const etypes = [["full-time", "Full-time"], ["contract", "Contract"], ["part-time", "Part-time"], ["internship", "Internship"], ["freelance", "Freelance"]];
+    const checkGroup = (lbl, attr, opts, chosen, hint) => h("div", { class: "field wide" }, h("span", { class: "lbl" }, lbl),
+      h("div", { class: "row" }, opts.map(([v, t]) => h("label", { class: "check" }, h("input", { type: "checkbox", [attr]: true, value: v, checked: (chosen || []).includes(v) }), t))),
+      hint ? h("span", { class: "small muted" }, hint) : null);
     return settingsForm("/api/settings/profile", [
       field("Nama lengkap", txt("nama", p.nama)), field("Email", txt("email", p.email, "email")), field("Nomor telepon", txt("telepon", p.telepon, "tel"), "Contoh: +62 812 3456 7890"),
       field("Tahun pengalaman kerja", num("tahun_pengalaman", p.tahun_pengalaman), "Isi 0 kalau belum pernah kerja."),
@@ -561,7 +670,14 @@ const SETTINGS = {
       field("Bahasa surat lamaran", select("cover_letter_language", p.cover_letter_language || "id", [["id", "Indonesia"], ["en", "Inggris"]])),
       field("Gaji minimum per bulan (Rp)", num("gaji_minimum", p.gaji_minimum), "Lowongan yang jelas di bawah angka ini dilewati. Isi 0 kalau tidak mau disaring."),
       tagField("Posisi yang dicari", "target_roles", p.target_roles, "Contoh: perawat, staf akuntansi, seo specialist. Dipakai juga sebagai kata kunci pencarian."), tagField("Skill", "skills", p.skills, "Tulis hanya yang benar-benar kamu kuasai dan ada di CV. Bot menjawab Ya untuk pertanyaan tentang skill di daftar ini."),
-      tagField("Lokasi yang diterima", "lokasi_diterima", p.lokasi_diterima, "Lowongan di luar kota ini dilewati, kecuali remote. Kosongkan untuk semua lokasi."), tagField("Lewati kalau judul memuat", "dealbreaker", p.dealbreaker, "Contoh: magang, freelance")]);
+      tagField("Lokasi yang diterima", "lokasi_diterima", p.lokasi_diterima, "Lowongan di luar kota ini dilewati, kecuali remote. Kosongkan untuk semua lokasi."), tagField("Lewati kalau judul memuat", "dealbreaker", p.dealbreaker, "Contoh: magang, freelance"),
+      tagField("Perusahaan yang diblokir (blacklist)", "exclude_companies", p.exclude_companies || [], "Misal kantor sekarang atau agensi tertentu. Lowongan dari perusahaan ini otomatis dilewati."),
+      checkGroup("Mode kerja yang diterima", "data-wmode", modes, p.work_modes, "Kosongkan semua kalau menerima semua mode kerja."),
+      checkGroup("Tipe kerja yang diterima", "data-etype", etypes, p.employment_types, "Kosongkan semua kalau menerima semua tipe kerja.")],
+    (form) => ({
+      work_modes: [...form.querySelectorAll("[data-wmode]:checked")].map((x) => x.value),
+      employment_types: [...form.querySelectorAll("[data-etype]:checked")].map((x) => x.value),
+    }));
   },
   jawaban({ screening: { form: f, positive_fallback } }) {
     const F = (k, label, make, hint, wide) => (f[k] === null || f[k] === undefined ? null : field(label, make(k, f[k]), hint, wide));
@@ -589,7 +705,7 @@ const SETTINGS = {
   },
   pencarian({ config: c }) {
     const portals = h("div", { class: "field wide" }, h("span", { class: "lbl" }, "Portal selain JobStreet"), h("div", { class: "row" }, c.portal_options.map((p) => h("label", { class: "check" }, h("input", { type: "checkbox", value: p, "data-portal": true, checked: c.portals.includes(p) }), portal(p)))),
-      h("span", { class: "small muted" }, "JobStreet selalu dicari. Dealls, Kalibrr, Karirhub, dan Himalayas hanya dicarikan, lamarannya kamu kirim sendiri."));
+      h("span", { class: "small muted" }, "JobStreet selalu dicari. Glints, Dealls, dan Kalibrr mendukung mode Siapkan di Chrome (berhenti sebelum Submit)."));
     return settingsForm("/api/settings/config", [
       field("Batas lamaran per 24 jam", num("daily_apply_limit", c.daily_apply_limit), "Gabungan semua portal. Mulai dari 15 sampai 20 supaya akun aman."),
       field("Skor minimum untuk dilamar", num("min_apply_score", c.min_apply_score), "0 sampai 100. Makin tinggi, makin sedikit lamaran tapi makin cocok. Bawaan 45."),
@@ -597,10 +713,14 @@ const SETTINGS = {
       field("Jeda permintaan LinkedIn (detik)", num("linkedin_request_delay", c.linkedin_request_delay), "Disarankan 20 atau lebih. Terlalu cepat membuat LinkedIn memblokir."),
       field("Umur lowongan paling lama (hari)", num("search_max_age_days", c.search_max_age_days), "Untuk LinkedIn dan JobStreet. Angka kecil membuat hasil harian lebih segar. 0 untuk semua umur."),
       field("Lokasi pencarian LinkedIn", txt("location", c.location)),
+      field("Cooldown perusahaan yang sama (hari)", num("company_cooldown_days", c.company_cooldown_days || 0), "0 = mati. Misal 30 untuk cegah melamar lagi ke perusahaan sama dalam 30 hari."),
+      field("Maks lamaran per perusahaan (selama cooldown)", num("max_per_company", c.max_per_company || 0), "0 = maksimal 1 lamaran per perusahaan selama masa cooldown."),
+      h("label", { class: "check wide" }, h("input", { type: "checkbox", "data-dedup": true, checked: c.dedup_cross_portal !== false }), "Deduplikasi lintas portal (cegah melamar lowongan identik di JobStreet & LinkedIn/portal lain)"),
       h("label", { class: "check wide" }, h("input", { type: "checkbox", "data-easy": true, checked: c.linkedin_easy_apply_only }), "Utamakan lowongan LinkedIn yang bisa Easy Apply"), portals,
       tagField("Kata kunci", "keywords", c.keywords, "Kosongkan untuk memakai Posisi yang dicari di tab Profil. Makin banyak, makin lama pencariannya."), tagField("Buang kalau judul memuat", "exclude_title", c.exclude_title)],
     (form) => ({ portals: [...form.querySelectorAll("[data-portal]:checked")].map((x) => x.value),
-      linkedin_easy_apply_only: form.querySelector("[data-easy]").checked }));
+      linkedin_easy_apply_only: form.querySelector("[data-easy]").checked,
+      dedup_cross_portal: form.querySelector("[data-dedup]").checked }));
   },
   jadwal({ schedule: sc }) {
     const tick = (attr, v, on, label) => h("label", { class: "check" }, h("input", { type: "checkbox", [attr]: true, value: v, checked: on }), label);
@@ -627,19 +747,82 @@ const SETTINGS = {
   ai({ ai: a }) {
     const usd = (n) => (n ? `$${n.toFixed(n < 0.1 ? 3 : 2)}` : "$0");
     const used = (u) => `${u.calls} permintaan, ${u.tokens.toLocaleString("id-ID")} token` + (u.cost ? `, sekitar ${usd(u.cost)}` : "");
-    const key = (slot) => h("input", { name: "key_" + slot, type: "password", autocomplete: "off", placeholder: a.keys[slot] ? `Tersimpan, berakhiran ${a.keys[slot]}` : "Tempel API key" });
-    const models = a.models.map((m) => [m.id, m.label + (m.cost === null ? ", termasuk langganan" : `, sekitar ${usd(m.cost)} per lowongan`)]);
+    const key = (slot) => h("input", { name: "key_" + slot, type: "password", autocomplete: "off", placeholder: a.keys[slot] ? `Tersimpan, berakhiran ${a.keys[slot]}` : "Tempel API key (kosongkan untuk Ollama lokal)" });
+    const models = a.models.map((m) => [m.id, m.label + (m.local ? ", lokal gratis" : m.cost === null ? ", langganan / custom" : `, sekitar ${usd(m.cost)} per lowongan`)]);
     const check = (k, on, label, hint) => h("div", { class: "field wide" }, h("label", { class: "check" }, h("input", { type: "checkbox", "data-ai": k, checked: on }), label), h("span", { class: "small muted" }, hint));
-    return [h("div", { class: "notice" }, "Opsional. Memakai akun AI milikmu. Yang dikirim ke penyedia model yang kamu pilih: isi CV (nama, email, dan nomor telepon dibuang dulu), profil, dan iklan lowongan. DeepSeek butuh region Global, jadi datanya bisa diproses di luar Eropa dan AS, kemungkinan di China. Untuk saran jawaban, jawaban lamaranmu ikut dikirim, termasuk gaji."),
+    return [h("div", { class: "notice" }, "Opsional. Mendukung OpenCode, Anthropic, OpenAI, Gemini, Groq, OpenRouter, serta Ollama. Dengan Ollama di komputer ini, data tidak keluar dari laptopmu. Dengan penyedia lain, yang dikirim: isi CV (nama, email, dan nomor telepon dibuang dulu), profil, dan iklan lowongan. Untuk saran jawaban, jawaban lamaranmu ikut dikirim, termasuk gaji. DeepSeek di OpenCode butuh region Global, jadi datanya bisa diproses di luar Eropa dan AS, kemungkinan di China."),
       settingsForm("/api/settings/ai", [
-        field("Model utama", select("ai_model", a.model, models)), field("API key model utama", key("utama"), "Disimpan di laptop ini saja. OpenCode: buat di Console, menu API keys. DeepSeek juga perlu Settings > Privacy > Regions: Global."),
+        field("Model utama", select("ai_model", a.model, models)), field("API key model utama", key("utama"), "Disimpan di laptop ini saja. Tidak diperlukan untuk Ollama. OpenCode: buat di Console, menu API keys; DeepSeek juga perlu Settings > Privacy > Regions: Global."),
         field("Model cadangan", select("ai_fallback", a.fallback, [["", "Tidak ada"], ...models])), field("API key model cadangan", key("cadangan"), "Dipakai kalau model utama gagal atau jatahnya habis. Harus dari penyedia yang berbeda."),
+        field("URL Ollama (jika pakai Ollama Lokal)", txt("ai_ollama_url", a.ollama_url || "http://127.0.0.1:11434")),
+        field("Nama model Ollama", txt("ai_ollama_model", a.ollama_model || "llama3.1"), "Contoh: llama3.1, qwen2.5, mistral"),
+        field("URL Custom OpenAI-compatible", txt("ai_custom_url", a.custom_url || ""), "Opsional, mis. LM Studio http://127.0.0.1:1234/v1. Servernya tidak memakai API key? Isi key dengan teks bebas."),
+        field("Nama model Custom", txt("ai_custom_model", a.custom_model || "")),
         check("ai_review", a.review, "Nilai kecocokan lowongan", "AI membaca iklan dan CV, lalu nilainya menggantikan skor kata kunci. Saringan lokasi, gaji, dan judul tetap berlaku."),
         check("ai_letters", a.letters, "Tulis surat lamaran", "Surat ini ikut terkirim otomatis di JobStreet. Setiap angka dan kutipan dicocokkan dengan CV; yang tidak cocok memakai surat template. Hasilnya bisa dibaca di menu Lowongan."),
         field("Batas lowongan per hari", num("ai_daily_limit", a.daily_limit), "Lowongan yang dinilai dan surat yang ditulis dalam 24 jam."),
       ], (form) => Object.fromEntries([...form.querySelectorAll("[data-ai]")].map((x) => [x.dataset.ai, x.checked])), render),
       h("p", { class: "small muted" }, `Pemakaian 24 jam terakhir: ${used(a.usage.day)}. 30 hari: ${used(a.usage.month)}.`),
       a.keys.utama || a.keys.cadangan ? h("div", {}, h("button", { onclick: act(async () => { toast((await api("/api/ai/forget", {})).message); await render(); }) }, "Hapus API key")) : null];
+  },
+  alat({ tools: t }) {
+    const chk = (k, on, label) => h("label", { class: "check wide" }, h("input", { type: "checkbox", "data-tool": k, checked: on }), label);
+    const pwd = (name, has, ph) => h("input", { name, type: "password", autocomplete: "off", placeholder: has ? "Tersimpan (isi untuk mengganti)" : ph });
+    const grp = (title) => h("h2", { class: "wide group" }, title);
+    const restoreInput = h("input", { type: "file", accept: ".zip", "aria-label": "Pilih file backup ZIP" });
+    const doBackup = act(async () => {
+      const url = URL.createObjectURL(await api("/api/backup", new Blob(["{}"]), "blob"));
+      h("a", { href: url, download: "autoapply-backup.zip" }).click();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      toast("Backup diunduh");
+    });
+    const doRestore = act(async () => {
+      if (!restoreInput.files.length) throw new Error("Pilih file .zip backup dulu");
+      if (!(await confirmBox("Pulihkan backup?", "File pengaturan, CV, dan database saat ini akan dicadangkan lalu diganti dengan isi ZIP.", "Pulihkan"))) return;
+      const r = await fetch("/api/restore", { method: "POST", headers: { "X-Dash-Token": TOKEN }, body: restoreInput.files[0] });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error);
+      toast(j.message);
+      await reload();
+    });
+    return [
+      settingsForm("/api/settings/tools", [
+        grp("Notifikasi (Telegram, Discord, Email)"),
+        chk("notify_telegram_enabled", t.notify_telegram_enabled, "Aktifkan notifikasi Telegram"),
+        chk("telegram_bot_enabled", t.telegram_bot_enabled, "Aktifkan Bot Telegram 2-Arah (approve LinkedIn & jawab pertanyaan lewat /queue dan /questions)"),
+        chk("notify_alerts", t.notify_alerts, "Kirim alert real-time saat kena captcha, sesi login habis, atau ada pertanyaan baru"),
+        field("Bot Token Telegram", pwd("telegram_bot_token", t.has_telegram_token, "Dari @BotFather"), t.telegram_token_tail ? `Tersimpan, berakhiran ${t.telegram_token_tail}` : "Disimpan terpisah di secrets/."),
+        field("Chat ID Telegram", txt("telegram_chat_id", t.telegram_chat_id), "Pakai Chat ID pribadimu. Kalau diisi ID grup, grupnya hanya menerima notifikasi dan tidak bisa memberi perintah."),
+        chk("notify_discord_enabled", t.notify_discord_enabled, "Aktifkan notifikasi Discord Webhook"),
+        field("URL Discord Webhook", pwd("discord_webhook_url", t.has_discord_webhook, "https://discord.com/api/webhooks/..."), "", true),
+        chk("notify_email_enabled", t.notify_email_enabled, "Aktifkan ringkasan & alert ke Email (SMTP)"),
+        field("SMTP Host", txt("smtp_host", t.smtp_host), "Contoh: smtp.gmail.com"),
+        field("SMTP Port", num("smtp_port", t.smtp_port || 587), "587 (TLS) atau 465 (SSL)"),
+        field("SMTP Email / User", txt("smtp_user", t.smtp_user)),
+        field("SMTP App Password", pwd("smtp_password", t.has_smtp_password, "App password SMTP")),
+        field("Email Tujuan Alert", txt("smtp_to", t.smtp_to), "Kosong = sama dengan SMTP User", true),
+        grp("Sinkronisasi Kabar Lamaran dari Email (Read-Only)"),
+        chk("email_sync_enabled", t.email_sync_enabled, "Pindai email otomatis di akhir setiap proses Cari (hanya membaca, hasil masuk sebagai usulan untuk kamu setujui)"),
+        field("Mode Sync Email", select("email_sync_mode", t.email_sync_mode || "imap", [["imap", "IMAP (Gmail App Password / lainnya)"], ["gmail", "Gmail API (hanya dari kode sumber)"]])),
+        field("Host IMAP", txt("email_imap_host", t.email_imap_host), "Gmail: imap.gmail.com"),
+        field("Port IMAP", num("email_imap_port", t.email_imap_port || 993)),
+        field("Email IMAP", txt("email_imap_user", t.email_imap_user)),
+        field("App Password IMAP", pwd("email_imap_password", t.has_imap_password, "App password (bukan password utama)")),
+        grp("Pemeliharaan (Housekeeping)"),
+        field("Arsipkan lowongan basi setelah (hari)", num("housekeeping_archive_days", t.housekeeping_archive_days || 0), "Dijalankan di akhir setiap proses Cari. 0 = mati. Contoh: 30 hari."),
+        field("Hapus screenshot lama setelah (hari)", num("housekeeping_prune_days", t.housekeeping_prune_days || 0), "0 = mati. Contoh: 14 hari."),
+      ], (form) => Object.fromEntries([...form.querySelectorAll("[data-tool]")].map((x) => [x.dataset.tool, x.checked])), render),
+      h("hr", { class: "divider" }),
+      h("div", { class: "row" },
+        h("button", { onclick: act(async () => { toast((await api("/api/notify/test", {})).message); }) }, "Tes kirim notifikasi"),
+        h("button", { onclick: act(async () => { toast((await api("/api/email/scan", {})).message); }) }, "Pindai email sekarang"),
+        h("button", { onclick: act(async () => { toast((await api("/api/housekeeping/run", { archive_days: t.housekeeping_archive_days || 30, prune_days: t.housekeeping_prune_days || 14 })).message); await loadOverview(); }) }, "Jalankan pemeliharaan")),
+      h("hr", { class: "divider" }),
+      h("h2", {}, "Backup & Pulihkan Data (1-Klik)"),
+      h("p", { class: "small muted" }, "Mencadangkan profile.yaml, screening.yaml, config.yaml, folder CV, dan database jobs.db (tanpa file API key/secrets)."),
+      h("div", { class: "row" }, h("button", { onclick: doBackup }, "Unduh Backup (.zip)")),
+      h("div", { class: "qa" }, restoreInput, h("button", { onclick: doRestore }, "Pulihkan dari ZIP")),
+    ];
   },
   cv({ cvs }, gaps) {
     const file = h("input", { type: "file", accept: ".pdf,.docx,.txt,.md", multiple: true, "aria-label": "Pilih file CV" });
@@ -685,7 +868,7 @@ const SETTINGS = {
 async function pengaturan(sub) {
   const tab = SET_TABS.some((t) => t[0] === sub) ? sub : "profil";
   const st = await api("/api/settings");
-  const need = { profil: "profile", jawaban: "screening", aturan: "screening", pencarian: "config", jadwal: "config", ai: "config" }[tab];
+  const need = { profil: "profile", jawaban: "screening", aturan: "screening", pencarian: "config", jadwal: "config", ai: "config", alat: "config" }[tab];
   const gaps = tab === "cv" && st.cvs.length ? (await api("/api/cv/gaps")).rows : [];
   const body = need && !st[need] ? h("div", { class: "notice bad" }, st.errors.join(" ")) : SETTINGS[tab](st, gaps);
   return [head("Pengaturan", "Tersimpan di file YAML di laptopmu. File lama dicadangkan otomatis."),
