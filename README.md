@@ -692,7 +692,8 @@ pemakaian di luar coding tetap atas risikomu. Pilihan yang lebih aman: saldo Ope
 **Yang dikirim ke penyedia model:** isi CV, profil, dan iklan lowongan. Nama, email, nomor telepon,
 dan tautan dibuang dulu; data lain di CV (mis. alamat atau tanggal lahir) ikut terkirim. Untuk saran
 jawaban, isi `screening.yaml` ikut dikirim, termasuk gaji. Pertanyaan di `blocked_topics` tidak
-pernah dikirim. DeepSeek lewat OpenCode diproses di region Global (termasuk China); menurut OpenCode
+pernah dikirim. DeepSeek lewat OpenCode butuh region Global, jadi datanya bisa diproses di luar Eropa
+dan AS, kemungkinan di China; menurut OpenCode
 datanya tidak disimpan dan tidak dipakai melatih model. Claude Opus 5.6 menyimpan data 30 hari.
 
 Pengaturan > AI menampilkan pemakaian nyata. `ai_daily_limit` (bawaan 10) membatasi lowongan yang
