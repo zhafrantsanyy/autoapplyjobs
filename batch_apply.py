@@ -162,11 +162,24 @@ def main() -> int:
             company = row["company"] or ""
 
             bad = score.dealbreaker_hit(title, profile)
+            if not bad:
+                blk = core.company_blocked(company, profile)
+                if blk:
+                    bad = f"perusahaan diblokir: {blk}"
+            if not bad and cfg.get("dedup_cross_portal", True) is not False:
+                dup = core.find_cross_portal_duplicate(conn, "jobstreet", job_id, company, title)
+                if dup:
+                    bad = f"duplikat lintas portal ({dup['portal']}:{dup['job_id']})"
+            if not bad:
+                cd = core.company_in_cooldown(conn, company, cfg, "jobstreet", job_id)
+                if cd:
+                    bad = cd
             if bad:
-                print(f"\n- {title[:48]} — skip (dealbreaker: {bad})")
+                print(f"\n- {title[:48]} — skip ({bad})")
                 if not args.dry_run:
                     core.record_application(conn, "jobstreet", job_id, row["cv_id"], "", "skipped",
-                                            f"dealbreaker: {bad}")
+                                            f"{bad}" if ":" in bad or "cooldown" in bad or "duplikat" in bad
+                                            else f"dealbreaker: {bad}")
                     conn.commit()
                 results.append({"job": job_id, "title": title, "result": "skipped"})
                 continue

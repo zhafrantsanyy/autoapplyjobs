@@ -34,3 +34,13 @@ cover_letter_language: "id"  # id | en
 dealbreaker:
   - "commission only"
   - "unpaid"
+
+# Nama perusahaan yang selalu dilewati (mis. kantor sekarang atau agensi tertentu)
+exclude_companies: []
+
+# Mode kerja yang diterima (kosong = semua): remote, hybrid, onsite
+work_modes: []
+
+# Tipe kerja yang diterima (kosong = semua): full-time, contract, part-time, internship, freelance
+employment_types: []
+

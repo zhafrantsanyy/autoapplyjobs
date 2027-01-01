@@ -85,8 +85,8 @@ def fetch_rows(conn=None):
         conn = connect()
     marks = ",".join("?" for _ in TRACKED_RESULTS)
     return conn.execute(
-        "SELECT a.portal, a.job_id, a.applied_at, a.cv_path, a.result, j.title, j.company,"
-        "       j.location, j.url, j.score, o.replied_at, o.interview_at, o.rejected_at, o.followups"
+        f"SELECT a.portal, a.job_id, a.applied_at, a.cv_path, a.result, j.title, j.company,"
+        f"       j.location, j.url, j.score, {outcomes.STAGE_COLS_SQL}, o.followups, o.notes"
         " FROM applications a LEFT JOIN jobs j ON j.portal=a.portal AND j.job_id=a.job_id"
         " LEFT JOIN outcomes o ON o.portal=a.portal AND o.job_id=a.job_id"
         f" WHERE a.result IN ({marks})"

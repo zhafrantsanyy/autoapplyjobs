@@ -8,11 +8,13 @@ disunting tidak persis seperti yang diharapkan, file tidak ditulis.
 from __future__ import annotations
 
 import copy
+import io
 import json
 import re
 import shutil
 import threading
 import time
+import zipfile
 from pathlib import Path
 
 import yaml
@@ -20,9 +22,14 @@ import yaml
 import ai
 import core
 import dash_schedule
+import email_sync
+import jobstreet_apply as jsa
+import notify
 
 KEEP_BACKUPS = 10
-PORTALS = ("linkedin", "dealls", "kalibrr", "karirhub", "himalayas")
+PORTALS = ("linkedin", "glints", "dealls", "kalibrr", "karirhub", "himalayas")
+WORK_MODES = ("remote", "hybrid", "onsite")
+EMPLOYMENT_TYPES = ("full-time", "contract", "part-time", "internship", "freelance")
 MIN_LINKEDIN_DELAY = 10
 MAX_LINKEDIN_QUEUE = 15        # sama dengan jumlah yang dicek Easy Apply-nya per proses
 
@@ -236,7 +243,8 @@ def read_profile() -> dict:
     out = {k: text(k) for k in ("nama", "email", "telepon", "level", "cover_letter_language")}
     out["tahun_pengalaman"] = p.get("tahun_pengalaman")
     out["gaji_minimum"] = p.get(_salary_key(p)) or 0
-    for key in ("target_roles", "skills", "lokasi_diterima", "dealbreaker"):
+    for key in ("target_roles", "skills", "lokasi_diterima", "dealbreaker",
+                "exclude_companies", "work_modes", "employment_types"):
         val = p.get(key)
         out[key] = [str(v) for v in val] if isinstance(val, list) else []
     return out
@@ -262,11 +270,22 @@ def save_profile(form: dict) -> bool:
     if "gaji_minimum" in form:
         ch[_salary_key(current)] = _number(form["gaji_minimum"], "Gaji minimum")
     for key, label in (("target_roles", "Posisi target"), ("skills", "Skill"),
-                       ("lokasi_diterima", "Lokasi"), ("dealbreaker", "Kata yang dilewati")):
+                       ("lokasi_diterima", "Lokasi"), ("dealbreaker", "Kata yang dilewati"),
+                       ("exclude_companies", "Perusahaan yang diblokir")):
         if key in form:
             ch[key] = _items(form[key], label)
             if not ch[key] and key in ("target_roles", "skills"):
                 raise SettingsError(f"{label} minimal satu")
+    if "work_modes" in form:
+        modes = [m.lower() for m in _items(form["work_modes"], "Mode kerja")]
+        for m in modes:
+            _choice(m, "Mode kerja", WORK_MODES)
+        ch["work_modes"] = modes
+    if "employment_types" in form:
+        etypes = [t.lower() for t in _items(form["employment_types"], "Tipe kerja")]
+        for t in etypes:
+            _choice(t, "Tipe kerja", EMPLOYMENT_TYPES)
+        ch["employment_types"] = etypes
     changed = _apply_keys("profile.yaml", ch)
     if "tahun_pengalaman" in ch:
         # satu isian untuk dua file; teks yang disunting sendiri tidak ditimpa
@@ -292,6 +311,9 @@ def read_config() -> dict:
         "min_apply_score": round(core.min_score(c)),
         "linkedin_queue_limit": core.linkedin_queue_limit(c),
         "linkedin_easy_apply_only": c.get("linkedin_easy_apply_only", True) is not False,
+        "dedup_cross_portal": c.get("dedup_cross_portal", True) is not False,
+        "company_cooldown_days": int(c.get("company_cooldown_days") or 0),
+        "max_per_company": int(c.get("max_per_company") or 0),
         "portal_options": list(PORTALS),
     }
 
@@ -321,6 +343,12 @@ def save_config(form: dict) -> bool:
                                              0, MAX_LINKEDIN_QUEUE)
     if "linkedin_easy_apply_only" in form:
         ch["linkedin_easy_apply_only"] = form["linkedin_easy_apply_only"] is True
+    if "dedup_cross_portal" in form:
+        ch["dedup_cross_portal"] = form["dedup_cross_portal"] is True
+    if "company_cooldown_days" in form:
+        ch["company_cooldown_days"] = _number(form["company_cooldown_days"], "Cooldown perusahaan (hari)", 0, 365)
+    if "max_per_company" in form:
+        ch["max_per_company"] = _number(form["max_per_company"], "Maks lamaran per perusahaan", 0, 50)
     delay = form.get("linkedin_request_delay")
     if delay is not None and str(delay) != str(current.get("linkedin_request_delay")):
         ch["linkedin_request_delay"] = _number(delay, "Jeda LinkedIn", MIN_LINKEDIN_DELAY, 600)
@@ -347,9 +375,11 @@ def save_schedule(form: dict) -> bool:
 # ------------------------------------------------------------------ AI (config.yaml + file key)
 def read_ai(conn) -> dict:
     opt = ai.options(_read("config.yaml")[1])
-    keys = {slot: ai.saved_key(slot, opt[field]) for slot, field in AI_SLOTS.items()}
+    keys = {slot: ("" if ai.is_local_provider(opt[field]) else ai.saved_key(slot, opt[field]))
+            for slot, field in AI_SLOTS.items()}
     return {**opt, "keys": {slot: key[-4:] for slot, key in keys.items()}, "usage": ai.usage_summary(conn),
-            "models": [{"id": k, "label": v[0], "cost": ai.estimate(k)} for k, v in ai.MODELS.items()]}
+            "models": [{"id": k, "label": v[0], "cost": ai.estimate(k),
+                        "local": ai.is_local_provider(k)} for k, v in ai.MODELS.items()]}
 
 
 AI_SLOTS = {"utama": "model", "cadangan": "fallback"}
@@ -361,19 +391,30 @@ def save_ai(form: dict) -> bool:
     ch: dict = {"ai_model": model, "ai_fallback": spare,
                 "ai_daily_limit": _number(form.get("ai_daily_limit"), "Batas lowongan per hari", 0, 100),
                 "ai_review": form.get("ai_review") is True, "ai_letters": form.get("ai_letters") is True}
+    if "ai_ollama_url" in form:
+        ch["ai_ollama_url"] = _text(form.get("ai_ollama_url"), "URL Ollama", 300) or ai.DEFAULT_OLLAMA_URL
+    if "ai_ollama_model" in form:
+        ch["ai_ollama_model"] = _text(form.get("ai_ollama_model"), "Model Ollama", 120) or ai.DEFAULT_OLLAMA_MODEL
+    if "ai_custom_url" in form:
+        ch["ai_custom_url"] = _text(form.get("ai_custom_url"), "URL Custom AI", 300)
+    if "ai_custom_model" in form:
+        ch["ai_custom_model"] = _text(form.get("ai_custom_model"), "Model Custom AI", 120)
+
+    merged_opt = ai.options({**_read("config.yaml")[1], **ch})
     new = {"utama": (model, str(form.get("key_utama") or "").strip()),
            "cadangan": (spare, str(form.get("key_cadangan") or "").strip())}
-    if (ch["ai_review"] or ch["ai_letters"]) and not (new["utama"][1] or ai.saved_key("utama", model)):
+    if (ch["ai_review"] or ch["ai_letters"]) and not ai.is_local_provider(model) \
+            and not (new["utama"][1] or ai.saved_key("utama", model)):
         raise SettingsError("Isi API key model utama dulu sebelum mengaktifkan fitur AI")
     if spare and ai.same_provider(model, spare):
         raise SettingsError("Model cadangan harus dari penyedia yang berbeda dengan model utama")
-    if spare and not (new["cadangan"][1] or ai.saved_key("cadangan", spare)):
+    if spare and not ai.is_local_provider(spare) and not (new["cadangan"][1] or ai.saved_key("cadangan", spare)):
         raise SettingsError("Isi API key model cadangan, atau pilih Tidak ada")
     changed = False
     for slot, (chosen, key) in new.items():
-        if key and chosen:
+        if key and chosen and not ai.is_local_provider(chosen):
             try:
-                ai.save_key(slot, chosen, key)
+                ai.save_key(slot, chosen, key, opt=merged_opt)
             except ai.AiError as exc:
                 raise SettingsError(str(exc)) from exc
             changed = True
@@ -383,6 +424,180 @@ def save_ai(form: dict) -> bool:
 def forget_ai_keys() -> None:
     ai.clear_keys()
     _apply_keys("config.yaml", {"ai_review": False, "ai_letters": False})
+
+
+# ------------------------------------------------------------------ Notifikasi, Email Sync, Housekeeping
+def read_tools() -> dict:
+    c = _read("config.yaml")[1]
+    sec = notify.load_secrets()
+    tok, cid = notify.telegram_credentials()
+    hook = notify.discord_webhook()
+    return {
+        "notify_telegram_enabled": c.get("notify_telegram_enabled") is True,
+        "notify_discord_enabled": c.get("notify_discord_enabled") is True,
+        "notify_email_enabled": c.get("notify_email_enabled") is True,
+        "notify_alerts": c.get("notify_alerts", True) is not False,
+        "telegram_bot_enabled": c.get("telegram_bot_enabled") is True,
+        "telegram_chat_id": cid,
+        "has_telegram_token": bool(tok),
+        "telegram_token_tail": tok[-4:] if tok else "",
+        "has_discord_webhook": bool(hook),
+        "smtp_host": str(sec.get("smtp_host") or ""),
+        "smtp_port": int(sec.get("smtp_port") or 587),
+        "smtp_user": str(sec.get("smtp_user") or ""),
+        "smtp_to": str(sec.get("smtp_to") or ""),
+        "has_smtp_password": bool(sec.get("smtp_password")),
+        "housekeeping_archive_days": int(c.get("housekeeping_archive_days") or 0),
+        "housekeeping_prune_days": int(c.get("housekeeping_prune_days") or 0),
+        "email_sync_enabled": c.get("email_sync_enabled") is True,
+        "email_sync_mode": str(c.get("email_sync_mode") or "imap"),
+        "email_imap_host": str(c.get("email_imap_host") or ""),
+        "email_imap_port": int(c.get("email_imap_port") or 993),
+        "email_imap_user": str(c.get("email_imap_user") or ""),
+        "has_imap_password": bool(email_sync.load_imap_password()),
+    }
+
+
+def save_tools(form: dict) -> bool:
+    ch: dict = {}
+    for k in ("notify_telegram_enabled", "notify_discord_enabled", "notify_email_enabled",
+              "notify_alerts", "telegram_bot_enabled", "email_sync_enabled"):
+        if k in form:
+            ch[k] = form[k] is True
+    if "housekeeping_archive_days" in form:
+        ch["housekeeping_archive_days"] = _number(form["housekeeping_archive_days"], "Arsip lowongan (hari)", 0, 365)
+    if "housekeeping_prune_days" in form:
+        ch["housekeeping_prune_days"] = _number(form["housekeeping_prune_days"], "Hapus screenshot (hari)", 0, 365)
+    if "email_sync_mode" in form:
+        ch["email_sync_mode"] = _choice(str(form["email_sync_mode"]), "Mode sync email", ("imap", "gmail"))
+    if "email_imap_host" in form:
+        ch["email_imap_host"] = _text(form["email_imap_host"], "Host IMAP", 200)
+    if "email_imap_port" in form:
+        ch["email_imap_port"] = _number(form["email_imap_port"], "Port IMAP", 1, 65535)
+    if "email_imap_user" in form:
+        ch["email_imap_user"] = _text(form["email_imap_user"], "Email IMAP", 200)
+
+    sec_updates: dict = {}
+    if str(form.get("telegram_bot_token") or "").strip():
+        sec_updates["telegram_bot_token"] = _text(form["telegram_bot_token"], "Token Telegram", 300)
+    if "telegram_chat_id" in form:
+        sec_updates["telegram_chat_id"] = _text(form["telegram_chat_id"], "Chat ID Telegram", 100)
+    if str(form.get("discord_webhook_url") or "").strip():
+        hook = _text(form["discord_webhook_url"], "Discord Webhook", 500)
+        if not hook.lower().startswith(("https://discord.com/api/webhooks/", "https://discordapp.com/api/webhooks/")):
+            raise SettingsError("URL Discord Webhook harus diawali https://discord.com/api/webhooks/")
+        sec_updates["discord_webhook_url"] = hook
+    for k, lbl in (("smtp_host", "SMTP Host"), ("smtp_user", "SMTP User"), ("smtp_to", "Email Tujuan")):
+        if k in form:
+            sec_updates[k] = _text(form[k], lbl, 200)
+    if "smtp_port" in form and str(form["smtp_port"]).strip():
+        sec_updates["smtp_port"] = str(_number(form["smtp_port"], "SMTP Port", 1, 65535))
+    if str(form.get("smtp_password") or "").strip():
+        sec_updates["smtp_password"] = str(form["smtp_password"]).strip()
+
+    changed = False
+    if sec_updates:
+        notify.save_secrets(sec_updates)
+        changed = True
+    if str(form.get("email_imap_password") or "").strip():
+        email_sync.save_imap_password(str(form["email_imap_password"]).strip())
+        changed = True
+    return _apply_keys("config.yaml", ch) or changed
+
+
+# ------------------------------------------------------------------ Tester aturan & Backup/Restore
+def test_screening_rule(question: str) -> dict:
+    """Uji satu teks pertanyaan terhadap screening.yaml tanpa menjalankan browser."""
+    q = str(question or "").strip()
+    if not q:
+        raise SettingsError("Tulis teks pertanyaan dulu")
+    screen = core.load_screen()
+    if jsa.is_blocked(q, screen):
+        return {"question": q, "status": "blocked", "rule_index": None, "pattern": "", "raw_value": "", "answer": "",
+                "note": "Masuk blocked_topics: bot selalu berhenti dan menyerahkan ke kamu."}
+    rules = _rules(screen)
+    for i, r in enumerate(rules):
+        pat = str(r.get("match") or "")
+        if not pat:
+            continue
+        try:
+            hit = bool(re.search(pat, q, re.I))
+        except re.error:
+            hit = False
+        if hit:
+            resolved = jsa.match_rule(q, screen)
+            return {
+                "question": q, "status": "matched" if resolved else "unresolved",
+                "rule_index": i, "pattern": pat, "raw_value": str(r.get("value", "")),
+                "answer": str(resolved or ""),
+                "note": (f"Cocok aturan #{i + 1}." if resolved
+                         else f"Cocok aturan #{i + 1} ({r.get('value')}), tetapi nilai tidak tersedia di profil/CV sehingga bot berhenti."),
+            }
+    return {"question": q, "status": "unresolved", "rule_index": None, "pattern": "", "raw_value": "", "answer": "",
+            "note": "Tidak cocok aturan mana pun. Bot akan berhenti dan mencatat ke menu Pertanyaan."}
+
+
+def create_backup_zip() -> bytes:
+    """Buat arsip ZIP berisi YAML pengaturan, folder CV, dan database jobs.db (tanpa secrets)."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for name in core.USER_FILES:
+            p = core.HERE / name
+            if p.is_file():
+                zf.write(p, name)
+        if core.CV_DIR.is_dir():
+            for p in sorted(core.CV_DIR.iterdir()):
+                if p.is_file() and not p.is_symlink() and not p.name.startswith("."):
+                    zf.write(p, f"cv/{p.name}")
+        if core.DB.is_file():
+            zf.write(core.DB, "data/jobs.db")
+    return buf.getvalue()
+
+
+def restore_backup_zip(raw: bytes) -> dict:
+    """Pulihkan konfigurasi, CV, dan DB dari ZIP hasil backup (validasi path & YAML ketat)."""
+    if not raw:
+        raise SettingsError("File backup kosong")
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(raw))
+    except zipfile.BadZipFile as exc:
+        raise SettingsError("File bukan arsip ZIP yang valid") from exc
+    restored: list[str] = []
+    with zf, _LOCK:
+        for info in zf.infolist():
+            name = info.filename.replace("\\", "/")
+            if info.is_dir() or name.startswith("/") or ".." in name.split("/"):
+                continue
+            data_bytes = zf.read(info)
+            if name in core.USER_FILES:
+                text = data_bytes.decode("utf-8")
+                _parse(text, name)
+                dst = core.HERE / name
+                if dst.exists():
+                    _backup(dst)
+                core.write_private(dst, text)
+                restored.append(name)
+            elif name.startswith("cv/") and name.count("/") == 1:
+                fname = name.split("/", 1)[1]
+                if not fname or fname.startswith("."):
+                    continue
+                core.CV_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+                dst = core.CV_DIR / fname
+                dst.write_bytes(data_bytes)
+                core.harden_file(dst)
+                restored.append(name)
+            elif name == "data/jobs.db":
+                if not data_bytes.startswith(b"SQLite format 3\x00"):
+                    raise SettingsError("data/jobs.db di backup bukan file SQLite valid")
+                core.DATA_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+                if core.DB.exists():
+                    shutil.copy2(core.DB, core.DB.with_name(f"jobs.db.bak-restore-{time.strftime('%Y%m%d-%H%M%S')}"))
+                core.DB.write_bytes(data_bytes)
+                core.harden_file(core.DB)
+                restored.append(name)
+    if not restored:
+        raise SettingsError("Arsip ZIP tidak memuat file AutoApply yang dikenali")
+    return {"restored": restored, "count": len(restored)}
 
 
 # ------------------------------------------------------------------ screening.yaml

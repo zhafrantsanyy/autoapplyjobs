@@ -22,9 +22,10 @@ TOKEN = Path(os.environ.get("GOOGLE_OAUTH_TOKEN", Path.home() / ".config" / "aut
 STATE = Path(os.environ.get("GOOGLE_AUTH_STATE", TOKEN.with_name("google-auth-state.json")))
 REDIRECT = "http://127.0.0.1:8765/"
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
+GMAIL_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
 
 
-def make_flow(verifier: str | None = None) -> Flow:
+def make_flow(verifier: str | None = None, include_gmail: bool = False) -> Flow:
     d = json.loads(TOKEN.read_text(encoding="utf-8"))
     cfg = {
         "web": {
@@ -34,7 +35,8 @@ def make_flow(verifier: str | None = None) -> Flow:
             "token_uri": "https://oauth2.googleapis.com/token",
         }
     }
-    f = Flow.from_client_config(cfg, scopes=SCOPES, redirect_uri=REDIRECT)
+    scopes = [*SCOPES, GMAIL_SCOPE] if include_gmail else SCOPES
+    f = Flow.from_client_config(cfg, scopes=scopes, redirect_uri=REDIRECT)
     if verifier:
         f.code_verifier = verifier
     return f
@@ -55,6 +57,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--url", action="store_true")
     ap.add_argument("--code")
+    ap.add_argument("--gmail", action="store_true", help="sertakan izin baca Gmail (read-only) untuk email_sync.py")
     a = ap.parse_args()
 
     if not TOKEN.exists():
@@ -64,9 +67,9 @@ def main() -> int:
     core.harden_file(TOKEN)
 
     if a.url:
-        f = make_flow()
+        f = make_flow(include_gmail=a.gmail)
         url, state = f.authorization_url(access_type="offline", prompt="consent")
-        core.write_private(STATE, json.dumps({"verifier": f.code_verifier, "state": state}))
+        core.write_private(STATE, json.dumps({"verifier": f.code_verifier, "state": state, "gmail": bool(a.gmail)}))
         print(url)
         return 0
 
@@ -91,7 +94,7 @@ def main() -> int:
         return 1
 
     try:
-        raw = make_flow(st["verifier"]).fetch_token(code=raw_code)
+        raw = make_flow(st["verifier"], include_gmail=bool(st.get("gmail"))).fetch_token(code=raw_code)
     except Exception as exc:  # noqa: BLE001
         print("GAGAL tukar kode:", str(exc)[:200], file=sys.stderr)
         return 1

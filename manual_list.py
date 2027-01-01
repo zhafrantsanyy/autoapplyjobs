@@ -31,13 +31,16 @@ def is_real_company(name: str | None) -> bool:
 
 def job_url(r) -> str:
     """Link lowongan; kalau kosong di DB, dibentuk dari portal + job_id."""
-    url = r["job_url"] or ""
+    keys = r.keys() if hasattr(r, "keys") else ()
+    url = (r["job_url"] if "job_url" in keys else r["url"] if "url" in keys else "") or ""
     if url:
         return url
     if r["portal"] == "jobstreet":
         return f"https://id.jobstreet.com/job/{r['job_id']}"
     if r["portal"] == "linkedin":
         return f"https://www.linkedin.com/jobs/view/{r['job_id']}/"
+    if r["portal"] == "glints":
+        return f"https://glints.com/id/opportunities/jobs/{r['job_id']}"
     return f"https://dealls.com/loker/{r['job_id']}"
 
 
@@ -63,7 +66,7 @@ def pick_manual(conn, min_score: float = 58, limit: int = 12) -> list:
                   WHERE a2.portal = j.portal AND a2.job_id = j.job_id
                     AND a2.result = 'external_site'
               ))
-              OR j.portal IN ('dealls', 'kalibrr', 'karirhub', 'himalayas')
+              OR j.portal IN ('glints', 'dealls', 'kalibrr', 'karirhub', 'himalayas')
           )
           AND NOT EXISTS (
               SELECT 1 FROM applications a3

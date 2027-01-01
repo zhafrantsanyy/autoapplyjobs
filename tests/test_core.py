@@ -151,7 +151,7 @@ def test_validate_setup_detects_placeholders_and_clean_passes():
     assert "screening.yaml" in joined
 
     broken = dict(screen, rules=[{"match": "(", "value": "x"}], blocked_topics=["["])
-    joined2 = "\n".join(core.validate_setup(profile, broken, {"portals": ["glints"], "max_pages": -1}))
+    joined2 = "\n".join(core.validate_setup(profile, broken, {"portals": ["portal_asing"], "max_pages": -1}))
     assert "regex rules[0] tidak valid" in joined2
     assert "blocked_topics[0]" in joined2
     assert "portal tidak dikenal" in joined2

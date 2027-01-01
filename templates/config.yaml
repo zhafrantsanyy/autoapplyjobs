@@ -9,6 +9,7 @@
 #               butuh Chrome bot dari start-chrome.bat (port debug 9222).
 portals:
   - linkedin
+  # - glints    # aktifkan kalau mau lowongan Glints ikut dicari
   # - dealls    # aktifkan kalau mau lowongan Dealls ikut dicari (lihat manual_list.py)
   # - kalibrr   # aktifkan kalau mau lowongan Kalibrr ikut dicari
   # - karirhub  # agregator lowongan Kemnaker (link ke Glints dll)
@@ -30,6 +31,11 @@ must_include_title: []
 exclude_title:               # dibuang saat pencarian (batas kata, bukan substring)
   - commission only
 
+# Deduplikasi lintas portal & jeda perusahaan yang sama
+dedup_cross_portal: true     # cegah melamar lowongan identik di portal berbeda
+company_cooldown_days: 0     # 0 = mati; mis. 30 untuk cegah melamar ulang ke perusahaan sama dalam 30 hari
+max_per_company: 0           # 0 = maksimal 1 selama cooldown (atau batas jumlah lamaran per perusahaan)
+
 # Batas lamaran otomatis per 24 jam (proteksi akun; dihitung semua portal).
 # Mulai kecil (15-20). 0 = tidak boleh melamar sama sekali.
 daily_apply_limit: 20
@@ -43,6 +49,10 @@ ai_letters: false            # tulis surat lamaran
 ai_model: opencode-go/deepseek-v4.1-flash
 ai_fallback: ""              # model cadangan, mis. opencode/deepseek-v4.1-flash; kosong = tidak ada
 ai_daily_limit: 10           # maksimal lowongan yang dinilai, dan surat yang ditulis, per 24 jam
+ai_ollama_url: "http://127.0.0.1:11434"
+ai_ollama_model: "llama3.1"
+ai_custom_url: ""
+ai_custom_model: ""
 
 # Jadwal otomatis. Atur dari dashboard: Pengaturan > Jadwal. Hanya jalan selama AutoApply terbuka
 # dan komputer menyala (tidak sleep). Jam mengikuti jam komputer.
@@ -50,3 +60,20 @@ schedule_enabled: false
 schedule_time: "09:00"
 schedule_days: [senin, selasa, rabu, kamis, jumat, sabtu, minggu]
 schedule_action: full        # full = cari dan lamar; search = cari saja
+
+# Notifikasi & pemeliharaan (opsional; token/sandi disimpan terpisah di secrets/)
+notify_telegram_enabled: false
+notify_discord_enabled: false
+notify_email_enabled: false
+notify_alerts: true
+telegram_bot_enabled: false
+housekeeping_archive_days: 0
+housekeeping_prune_days: 0
+
+# Sinkronisasi kabar lamaran dari email (opsional, read-only)
+email_sync_enabled: false
+email_sync_mode: "imap"      # imap | gmail
+email_imap_host: ""
+email_imap_port: 993
+email_imap_user: ""
+

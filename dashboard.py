@@ -28,9 +28,12 @@ import ai
 import core
 import dash_data as data
 import dash_settings as settings
+import email_sync
 import export_tracker
+import notify
 from dash_runner import APPLYING, Runner, plan
 from dash_schedule import Scheduler
+from telegram_bot import TelegramBot
 
 UI = core.APP_DIR / "dashboard_ui"
 STATIC = {
@@ -48,6 +51,7 @@ BACKGROUND_ENV = "AUTOAPPLY_BACKGROUND"
 MAX_JSON = 1_000_000
 CHROME_WAIT = 60        # detik
 MAX_CV = 20_000_000
+MAX_BACKUP = 50_000_000
 # koneksi ke localhost tidak boleh lewat proxy sistem
 _LOCAL = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -130,6 +134,7 @@ class Server(ThreadingHTTPServer):
         self.token = secrets.token_urlsafe(24)
         self.runner = Runner()
         self.scheduler = Scheduler(self.runner, prepare_unattended)
+        self.tg_bot = TelegramBot(self.runner)
         self.hosts = {f"127.0.0.1:{self.server_port}", f"localhost:{self.server_port}"}
 
 
@@ -223,6 +228,21 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"rows": rows})
             if path == "/api/outcomes":
                 return self._json(data.outcomes.stats(conn))
+            if path == "/api/kanban":
+                return self._json(data.kanban_data(conn))
+            if path == "/api/email/suggestions":
+                return self._json({"rows": data.email_suggestions(conn)})
+            if path == "/api/ics":
+                fname, ics = data.interview_ics(conn, q.get("portal", ""), q.get("id", ""))
+                body = ics.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/calendar; charset=utf-8")
+                self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if path == "/api/cv/gaps":
                 return self._json({"rows": data.tailor.cv_gaps(conn, core.load_profile(),
                                                                core.min_score(core.load_config()))})
@@ -250,6 +270,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             out["cvs"] = data.cv_files(conn)
             out["ai"] = settings.read_ai(conn) if out["config"] else None
+            out["tools"] = settings.read_tools() if out["config"] else None
             out["schedule"] = self.server.scheduler.status(core.load_config()) if out["config"] else None
         finally:
             conn.close()
@@ -277,6 +298,9 @@ class Handler(BaseHTTPRequestHandler):
             started = self.server.runner.start(*plan("cv_scan", {}))
             return self._json({"message": f"{name} tersimpan" + (" dan sedang dibaca" if started else
                                ". Klik Baca ulang CV setelah proses yang berjalan selesai")})
+        if url.path == "/api/restore":
+            res = settings.restore_backup_zip(self._body(MAX_BACKUP))
+            return self._json({"message": f"Backup dipulihkan ({res['count']} file)", **res})
         try:
             body = json.loads(self._body(MAX_JSON) or b"{}")
         except ValueError as exc:
@@ -289,10 +313,20 @@ class Handler(BaseHTTPRequestHandler):
             "/api/settings/config": lambda: self._save(settings.save_config, body),
             "/api/settings/schedule": lambda: self._save(self._schedule, body),
             "/api/settings/ai": lambda: self._save(settings.save_ai, body),
+            "/api/settings/tools": lambda: self._save(settings.save_tools, body),
             "/api/ai/forget": self._forget_key,
             "/api/ai/suggest": lambda: self._suggest(body),
+            "/api/screening/test": lambda: self._json(settings.test_screening_rule(str(body.get("question") or ""))),
             "/api/rule": lambda: self._rule(body),
             "/api/job": lambda: self._job(body),
+            "/api/crm": lambda: self._crm(body),
+            "/api/cv/tailor": lambda: self._tailor(body),
+            "/api/prep": lambda: self._prep(body),
+            "/api/email/scan": self._email_scan,
+            "/api/email/suggestion": lambda: self._email_suggestion(body),
+            "/api/notify/test": self._notify_test,
+            "/api/housekeeping/run": lambda: self._housekeeping(body),
+            "/api/backup": self._backup,
             "/api/run": lambda: self._run(body),
             "/api/stop": self._stop,
             "/api/chrome": lambda: self._json({"message": open_chrome()}),
@@ -356,6 +390,81 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             conn.close()
         self._json({"message": msg})
+
+    def _crm(self, body: dict) -> None:
+        conn = core.connect()
+        try:
+            crm = data.save_crm(conn, str(body.get("portal") or ""), str(body.get("job_id") or ""), body)
+        finally:
+            conn.close()
+        self._json({"message": "Catatan CRM tersimpan", "crm": crm})
+
+    def _tailor(self, body: dict) -> None:
+        conn = core.connect()
+        try:
+            res = data.make_tailored_cv(conn, str(body.get("portal") or ""), str(body.get("job_id") or ""))
+        finally:
+            conn.close()
+        self._json({"message": "CV tailored berhasil disusun", **res})
+
+    def _prep(self, body: dict) -> None:
+        conn = core.connect()
+        try:
+            res = data.make_interview_prep(conn, str(body.get("portal") or ""), str(body.get("job_id") or ""),
+                                           use_ai=body.get("use_ai") is True)
+        finally:
+            conn.close()
+        self._json({"message": "Lembar persiapan wawancara dibuat", **res})
+
+    def _email_scan(self) -> None:
+        conn = core.connect()
+        try:
+            res = email_sync.scan_inbox(conn)
+            rows = data.email_suggestions(conn)
+        except ValueError as exc:
+            raise ApiError(400, str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            raise ApiError(502, f"Gagal memindai email: {str(exc)[:180]}") from exc
+        finally:
+            conn.close()
+        self._json({"message": f"Diperiksa {res['checked']} email, {res['added']} usulan baru", **res, "rows": rows})
+
+    def _email_suggestion(self, body: dict) -> None:
+        conn = core.connect()
+        try:
+            msg = data.handle_email_suggestion(conn, _int(body.get("id")), body.get("accept") is True)
+        finally:
+            conn.close()
+        self._json({"message": msg})
+
+    def _notify_test(self) -> None:
+        res = notify.send_all("Tes notifikasi dari Dashboard AutoApply — koneksi berhasil!",
+                              subject="AutoApply — Tes Notifikasi")
+        ok = [k for k, v in res.items() if v is True]
+        fail = [k for k, v in res.items() if v is False]
+        if ok:
+            msg = "Terkirim ke: " + ", ".join(ok) + (f" (gagal: {', '.join(fail)})" if fail else "")
+        elif fail:
+            raise ApiError(502, "Gagal mengirim ke: " + ", ".join(fail) + ". Periksa token/webhook/SMTP.")
+        else:
+            raise ApiError(400, "Belum ada kanal notifikasi yang diaktifkan dan diisi kredensialnya.")
+        self._json({"message": msg, "results": res})
+
+    def _housekeeping(self, body: dict) -> None:
+        cfg = core.load_config()
+        arch = _int(body.get("archive_days"), int(cfg.get("housekeeping_archive_days") or 30))
+        prune = _int(body.get("prune_days"), int(cfg.get("housekeeping_prune_days") or 14))
+        conn = core.connect()
+        try:
+            res = data.run_housekeeping(conn, max(0, arch), max(0, prune))
+        finally:
+            conn.close()
+        self._json({"message": f"Selesai: {res['archived']} lowongan diarsipkan, {res['pruned']} screenshot dihapus",
+                    **res})
+
+    def _backup(self) -> None:
+        raw = settings.create_backup_zip()
+        self._send(200, raw, "application/zip")
 
     def _run(self, body: dict) -> None:
         action, job_id = str(body.get("action") or ""), str(body.get("job_id") or "")
@@ -453,6 +562,7 @@ def main() -> int:
 
     core.ensure_out_dirs()
     server.scheduler.start()
+    server.tg_bot.start()
     print(f"Dashboard AutoApply: {url}")
     print("Biarkan jendela ini terbuka. Tekan Ctrl+C untuk menutup dashboard.")
     if not args.no_browser:
@@ -461,6 +571,7 @@ def main() -> int:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
+    server.tg_bot.close()
     server.scheduler.close()
     if server.runner.stop():
         print("Menunggu proses berhenti di titik yang aman. Jangan tutup jendela ini...")

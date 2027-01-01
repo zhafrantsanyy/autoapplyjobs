@@ -13,6 +13,7 @@ from dataclasses import dataclass, replace
 
 import ai
 import core
+import notify
 
 LOG_LINES = 5000
 # "progres 12/40, sisa sekitar 35 menit" (dicetak skrip yang lama, mis. enrich.py)
@@ -70,7 +71,10 @@ WAIT_QUOTA = ("--wait-quota", "90")
 
 
 # skrip yang boleh dijalankan lewat `AutoApply.exe --run` (dipakai autoapply_app.py)
-SCRIPTS = frozenset(s.args[0] for s in (*PIPELINE, CV_SCAN, DRY_RUN))
+SCRIPTS = frozenset(
+    [s.args[0] for s in (*PIPELINE, CV_SCAN, DRY_RUN)]
+    + ["apply_portal.py", "ats_autofill.py", "email_sync.py", "housekeeping.py", "interview_prep.py", "tailor.py"]
+)
 
 
 def command(script: str) -> list[str]:
@@ -98,7 +102,8 @@ def _with_portals(steps: tuple[Step, ...], cfg: dict) -> list[Step]:
 def plan(action: str, cfg: dict, job_id: str = "", unattended: bool = False) -> tuple[str, list[Step]]:
     """Terjemahkan aksi tombol → (judul, langkah). KeyError bila aksi tidak dikenal.
 
-    job_id hanya untuk approve (satu ID) dan approve_many (beberapa ID dipisah koma).
+    job_id hanya untuk approve (satu ID), approve_many (beberapa ID dipisah koma),
+    ats_autofill (portal:job_id), portal_prepare (portal:job_id), atau portal_queue (nama portal).
     unattended = dijalankan jadwal, tanpa pengguna di depan komputer.
     """
     if action == "full":
@@ -118,6 +123,30 @@ def plan(action: str, cfg: dict, job_id: str = "", unattended: bool = False) -> 
         return f"Kirim {n} lamaran LinkedIn", [
             Step("approve", f"Kirim {n} lamaran LinkedIn", ("apply_linkedin.py", f"--approve-many={job_id}"),
                  chrome=True, preflight=True, stop="gap")]
+    if action == "ats_autofill":
+        return f"Auto-fill formulir ATS ({job_id})", [
+            Step("ats_autofill", "Isi formulir ATS di Chrome", ("ats_autofill.py", "--job", job_id),
+                 chrome=True, stop="any")]
+    if action == "portal_prepare":
+        return f"Siapkan lamaran {job_id}", [
+            Step("portal_prepare", f"Siapkan lamaran {job_id}", ("apply_portal.py", "--prepare", job_id),
+                 chrome=True, preflight=True, stop="any")]
+    if action == "portal_queue":
+        if job_id not in ("glints", "dealls", "kalibrr"):
+            raise KeyError(action)
+        return f"Siapkan antrean {job_id.title()}", [
+            Step("portal_queue", f"Siapkan antrean {job_id.title()}", ("apply_portal.py", "--queue", job_id),
+                 chrome=True, preflight=True, stop="any")]
+    if action == "email_sync":
+        return "Pindai kabar lamaran dari email", [
+            Step("email_sync", "Pindai email (read-only)", ("email_sync.py", "--scan"), stop="any")]
+    if action == "housekeeping":
+        arch = max(0, int((cfg or {}).get("housekeeping_archive_days") or 30))
+        prune = max(0, int((cfg or {}).get("housekeeping_prune_days") or 14))
+        return "Bersihkan lowongan basi & screenshot lama", [
+            Step("housekeeping", "Housekeeping arsip & screenshot",
+                 ("housekeeping.py", "--archive-stale-days", str(arch), "--prune-screenshots-days", str(prune)),
+                 stop="any")]
     single = {s.id: s for s in _with_portals((*PIPELINE, CV_SCAN, DRY_RUN), cfg)}
     step = single[action]
     return step.label, [step]
@@ -207,6 +236,21 @@ class Runner:
             self._thread.join(timeout)
 
     # ---------------------------------------------------------------- internal
+    def _maybe_alert(self, line: str) -> None:
+        s = line.strip()
+        if not s:
+            return
+        low = s.lower()
+        event = ""
+        if "cloudflare" in low or "captcha" in low:
+            event = "captcha"
+        elif "sesi jobstreet habis" in low or "sesi linkedin tidak login" in low or "login_required" in low:
+            event = "login_required"
+        elif s.startswith("? [") or s.startswith("? "):
+            event = "question"
+        if event:
+            threading.Thread(target=notify.send_alert, args=(event, s[:220]), daemon=True).start()
+
     def _emit(self, line: str) -> None:
         with self._lock:
             self._seq += 1
@@ -219,6 +263,7 @@ class Runner:
                         s.update(progress=m[1], eta=m[2] or "")
             if self._stop:
                 self._kill_if_safe()
+        self._maybe_alert(line)
 
     def _kill_if_safe(self) -> None:
         proc, step = self._proc, self._step
