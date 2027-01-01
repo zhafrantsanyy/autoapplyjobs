@@ -61,8 +61,8 @@ class ApiError(Exception):
 def chrome_ready() -> bool:
     """Chrome bot hidup dan punya jendela.
 
-    Di Mac, Chrome tetap hidup setelah semua jendelanya ditutup: port-nya menjawab, tapi
-    bot tidak bisa memakainya sampai ada jendela lagi.
+    Di Mac, Chrome tetap hidup setelah semua jendelanya ditutup. Port-nya masih menjawab,
+    tapi pengguna butuh jendelanya untuk login dan menyelesaikan verifikasi.
     """
     try:
         with _LOCAL.open(CDP_URL, timeout=1) as r:

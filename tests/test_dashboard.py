@@ -678,5 +678,7 @@ def test_connect_failure_is_explained_without_traceback():
 
     pw = type("Pw", (), {"chromium": Chromium()})
     with pytest.raises(SystemExit) as exc:
-        core.connect_chrome(pw, "http://x")
-    assert "Buka Chrome bot" in str(exc.value) and "Call log" not in str(exc.value)
+        core.connect_chrome(pw, "http://127.0.0.1:9")
+    text = str(exc.value)
+    assert "Buka Chrome bot" in text and "Call log" not in text
+    assert "Yang menjawab di http://127.0.0.1:9: tidak ada" in text
