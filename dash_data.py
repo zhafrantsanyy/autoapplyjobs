@@ -30,10 +30,9 @@ ACTION_RESULTS = ("queued", "needs_review", "submit_unconfirmed", "external_site
 REQUEUE_RESULTS = {
     "jobstreet": ("needs_review", *core.RETRYABLE_RESULTS),
     "linkedin": ("queued", "needs_review"),
-    "glints": ("queued", "needs_review"),
-    "dealls": ("queued", "needs_review"),
-    "kalibrr": ("queued", "needs_review"),
+    **{p: ("queued", "needs_review", *core.RETRYABLE_RESULTS) for p in ("glints", "dealls", "kalibrr")},
 }
+PORTAL_NAMES = {"linkedin": "LinkedIn", "glints": "Glints", "dealls": "Dealls", "kalibrr": "Kalibrr"}
 PAGE_SIZE = 50
 MIN_MANUAL_SCORE = 58       # lamar manual makan waktu, jadi hanya yang skornya tinggi
 
@@ -357,8 +356,9 @@ def job_action(conn, portal: str, job_id: str, action: str) -> str:
                 or core.processed_result(conn, portal, job_id) not in allowed:
             raise ActionError("Lowongan ini tidak bisa diantrekan lagi")
         core.clear_results(conn, portal, job_id, allowed)
-        msg = ("Masuk antrean lagi. Klik Siapkan LinkedIn di Ringkasan untuk mengisi ulang formulirnya"
-               if portal == "linkedin" else "Masuk antrean lagi. Akan dicoba di proses lamar berikutnya")
+        msg = ("Masuk antrean lagi. Akan dicoba di proses lamar berikutnya" if portal == "jobstreet" else
+               f"Masuk antrean lagi. Klik Siapkan {PORTAL_NAMES.get(portal, portal)} di Ringkasan untuk mengisi "
+               "ulang formulirnya")
     elif action in OUTCOME_ACTIONS or action in FOLLOWUP_ACTIONS:
         if not core.has_submitted(conn, portal, job_id):
             raise ActionError("Lowongan ini belum tercatat terkirim")
@@ -496,7 +496,7 @@ def interview_ics(conn, portal: str, job_id: str) -> tuple[str, str]:
         ics = outcomes.build_ics(dict(row), crm)
     except ValueError as exc:
         raise ActionError(str(exc)) from exc
-    fname = re.sub(r"[^\w.-]+", "_", f"wawancara-{portal}-{job_id}.ics")
+    fname = re.sub(r"[^A-Za-z0-9_.-]+", "_", f"wawancara-{portal}-{job_id}.ics")
     return fname, ics
 
 

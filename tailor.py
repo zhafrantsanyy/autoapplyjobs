@@ -131,14 +131,29 @@ _BULLET_RE = re.compile(r"^\s*(?:[-*•▪●–—]|\d+[.)])\s+(.+)$")
 
 
 def extract_bullets(cv_text: str) -> list[str]:
-    """Ekstrak poin/bullet asli dari teks CV tanpa mengubah isinya."""
+    """Ekstrak poin/bullet asli dari teks CV tanpa mengubah isinya.
+
+    Teks dari PDF memotong poin panjang jadi beberapa baris. Sambungannya dikenali dari huruf
+    kecil/angka di awal baris, atau baris sebelumnya yang jelas belum selesai.
+    """
+    items: list[str] = []
+    open_item = False
+    for raw in (cv_text or "").splitlines():
+        line = raw.strip()
+        m = _BULLET_RE.match(raw)
+        if m:
+            items.append(m.group(1).strip())
+            open_item = True
+        elif open_item and line and not items[-1].endswith((".", ";", ":")) and (
+                line[0].islower() or items[-1].endswith((",", "-", "&", "/"))
+                or re.search(r"\b(dan|atau|dengan|untuk|di|ke|dari|yang|and|or|with|for|to|of|in|the|a)$", items[-1], re.I)):
+            items[-1] += line if items[-1].endswith("-") else " " + line
+        else:
+            open_item = False
     bullets: list[str] = []
     seen: set[str] = set()
-    for raw in (cv_text or "").splitlines():
-        m = _BULLET_RE.match(raw)
-        if not m:
-            continue
-        item = core.clean(m.group(1))
+    for raw in items:
+        item = core.clean(raw)
         key = core.norm(item)
         if len(item) >= 15 and key and key not in seen:
             seen.add(key)
@@ -187,7 +202,11 @@ def reorder_cv_highlights(job_text: str, cv_text: str, profile: dict | None = No
 
 def export_tailored_cv(conn, portal: str, job_id: str, profile: dict | None = None,
                        cv_override: str | None = None) -> dict:
-    """Susun versi CV terurut ulang (Markdown + DOCX) untuk satu lowongan tanpa mengubah CV master."""
+    """Susun versi CV terurut ulang (Markdown + DOCX) untuk satu lowongan tanpa mengubah CV master.
+
+    Teks lengkap CV ikut di kedua file: poin yang dipilih tidak menyebut perusahaan, jabatan,
+    atau tahunnya, jadi tanpa itu riwayat kerjanya hilang.
+    """
     row = conn.execute("SELECT * FROM jobs WHERE portal=? AND job_id=?", (portal, job_id)).fetchone()
     if row is None:
         raise ValueError("Lowongan tidak ditemukan")
@@ -239,7 +258,7 @@ def export_tailored_cv(conn, portal: str, job_id: str, profile: dict | None = No
         doc.add_heading(name or title, level=0)
         if contact:
             doc.add_paragraph(contact)
-        doc.add_paragraph(f"Target Posisi: {title} — {company}")
+        doc.add_paragraph(f"Target Posisi: {title}, {company}")
         if data["ordered_skills"]:
             doc.add_heading("Keahlian Utama", level=1)
             doc.add_paragraph(", ".join(data["ordered_skills"]))
@@ -251,6 +270,11 @@ def export_tailored_cv(conn, portal: str, job_id: str, profile: dict | None = No
             doc.add_heading("Pengalaman Lainnya", level=1)
             for b in data["other_bullets"]:
                 doc.add_paragraph(b, style="List Bullet")
+        doc.add_heading("Riwayat Lengkap", level=1)
+        for line in cv["text"].splitlines():
+            if line.strip():
+                # karakter kontrol dari PDF membuat file DOCX gagal disimpan
+                doc.add_paragraph(re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", line.strip()))
         doc.save(str(docx_path))
         core.harden_file(docx_path)
     except Exception:  # noqa: BLE001

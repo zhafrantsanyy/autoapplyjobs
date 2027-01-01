@@ -196,10 +196,13 @@ def send_alert(event_type: str, detail: str, cfg: dict | None = None) -> dict[st
     cfg = cfg if cfg is not None else core.load_config()
     if cfg.get("notify_alerts", True) is False:
         return {"telegram": None, "discord": None, "email": None}
-    key = f"{event_type}:{detail[:60]}"
+    # satu formulir bisa punya banyak pertanyaan: cukup satu kabar, rinciannya ada di dashboard
+    key = event_type if event_type == "question" else f"{event_type}:{detail[:60]}"
     now_m = time.monotonic()
     with _ALERT_LOCK:
-        if now_m - _LAST_ALERT.get(key, 0.0) < ALERT_COOLDOWN:
+        # monotonic() dihitung sejak komputer menyala, jadi 0 bukan berarti "sudah lama"
+        last = _LAST_ALERT.get(key)
+        if last is not None and now_m - last < ALERT_COOLDOWN:
             return {"telegram": None, "discord": None, "email": None}
         _LAST_ALERT[key] = now_m
     titles = {

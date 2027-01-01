@@ -15,6 +15,7 @@ import tempfile
 import unicodedata
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from functools import lru_cache
 from pathlib import Path
 
 import requests
@@ -416,21 +417,46 @@ def connect(db_path=None) -> sqlite3.Connection:
     return conn
 
 
-_COMPANY_SUFFIXES = re.compile(
+# bentuk badan usaha: bukan bagian dari nama
+_LEGAL_FORMS = re.compile(
     r"\b(?:pt|cv|ud|tbk|persero|inc|incorporated|ltd|limited|llc|llp|corp|corporation|"
-    r"co|company|pte|sdn|bhd|gmbh|plc|sa|bv|group|indonesia)\b", re.I,
+    r"co|company|pte|sdn|bhd|gmbh|plc|sa|bv)\b",
 )
+_TRAILING_REGION = re.compile(r"(?: (?:group|indonesia))+$")
+# kata umum: "Bank Indonesia" bukan "Bank", "Media Group" bukan "Media"
+_GENERIC_NAMES = frozenset(
+    "bank media asuransi rumah sakit yayasan universitas politeknik sekolah hotel klinik koperasi toko "
+    "digital global solusi teknologi tech power pos kereta api energi logistik konsultan kimia semen".split()
+)
+# nama samaran portal: dua lowongan "Private Advertiser" belum tentu dari perusahaan yang sama
+_ANONYMOUS = frozenset((
+    "private advertiser", "confidential", "anonymous", "company confidential", "confidential company",
+    "perusahaan dirahasiakan", "dirahasiakan", "rahasia", "perusahaan rahasia", "nama perusahaan dirahasiakan",
+))
 
 
+@lru_cache(maxsize=16384)
+def _company_core(name: str) -> str:
+    """Nama tanpa badan usaha: 'PT Bank Indonesia (Persero)' jadi 'bank indonesia'."""
+    raw = norm(name)
+    return re.sub(r"\s+", " ", _LEGAL_FORMS.sub(" ", raw)).strip() or raw
+
+
+@lru_cache(maxsize=16384)
 def normalize_company(name: str) -> str:
     """Normalisasi nama perusahaan untuk blacklist, cooldown, dan deduplikasi lintas portal."""
-    raw = norm(name)
-    if not raw:
-        return ""
-    stripped = re.sub(r"\s+", " ", _COMPANY_SUFFIXES.sub(" ", raw)).strip()
-    return stripped or raw
+    base = _company_core(name)
+    short = _TRAILING_REGION.sub("", base)
+    if all(w in _GENERIC_NAMES or w in ("group", "indonesia") for w in short.split()):
+        return base
+    return short
 
 
+def _company_known(name: str) -> bool:
+    return bool(norm(name)) and norm(name) not in _ANONYMOUS and _company_core(name) not in _ANONYMOUS
+
+
+@lru_cache(maxsize=16384)
 def normalize_job_key(company: str, title: str) -> tuple[str, str]:
     """Kunci normalisasi (perusahaan, judul) untuk mendeteksi lowongan ganda lintas portal."""
     return normalize_company(company), norm(title)
@@ -438,16 +464,12 @@ def normalize_job_key(company: str, title: str) -> tuple[str, str]:
 
 def company_blocked(company: str, profile: dict) -> str | None:
     """Return pola perusahaan yang memblokir `company` dari profile['exclude_companies'], atau None."""
-    comp_raw = (company or "").strip()
-    if not comp_raw:
+    comp = _company_core(company or "")
+    if not comp:
         return None
-    comp_norm = normalize_company(comp_raw)
     for bad in (profile or {}).get("exclude_companies") or []:
         b = str(bad or "").strip()
-        if not b:
-            continue
-        b_norm = normalize_company(b)
-        if phrase_in(b, comp_raw) or (b_norm and comp_norm and (b_norm == comp_norm or phrase_in(b_norm, comp_norm))):
+        if norm(b) and (phrase_in(_company_core(b), comp) or normalize_company(b) == normalize_company(company)):
             return b
     return None
 
@@ -455,8 +477,8 @@ def company_blocked(company: str, profile: dict) -> str | None:
 def find_cross_portal_duplicate(conn: sqlite3.Connection, portal: str, job_id: str,
                                 company: str, title: str) -> dict | None:
     """Cek apakah lowongan identik (perusahaan + judul sama) di portal lain sudah dilamar/diantrekan."""
-    key = normalize_job_key(company, title)
-    if not key[0] or not key[1]:
+    key = normalize_job_key(company or "", title or "")
+    if not key[0] or not key[1] or not _company_known(company):
         return None
     rows = conn.execute(
         "SELECT DISTINCT j.portal, j.job_id, j.company, j.title, a.result"
@@ -465,29 +487,31 @@ def find_cross_portal_duplicate(conn: sqlite3.Connection, portal: str, job_id: s
         "   AND j.portal != ?",
         (portal,),
     ).fetchall()
-    for r in rows:
-        if normalize_job_key(r["company"] or "", r["title"] or "") == key:
-            return {"portal": r["portal"], "job_id": r["job_id"], "result": r["result"]}
-    return None
+    hits = [r for r in rows if normalize_job_key(r["company"] or "", r["title"] or "") == key]
+    if not hits:
+        return None
+    # yang sudah terkirim lebih menentukan daripada yang baru mengantre
+    best = min(hits, key=lambda r: r["result"] == "queued")
+    return {"portal": best["portal"], "job_id": best["job_id"], "result": best["result"]}
+
+
+def int_setting(cfg: dict | None, key: str, default: int = 0) -> int:
+    """Angka bulat >= 0 dari config.yaml; isi yang tidak masuk akal = default."""
+    raw = (cfg or {}).get(key)
+    try:
+        return default if raw is None or raw == "" else max(0, int(float(raw)))
+    except (TypeError, ValueError, OverflowError):
+        return default
 
 
 def company_in_cooldown(conn: sqlite3.Connection, company: str, cfg: dict,
                         exclude_portal: str = "", exclude_job_id: str = "") -> str | None:
     """Return alasan jika perusahaan sedang dalam masa cooldown lamaran, atau None."""
-    try:
-        days = max(0, int(float((cfg or {}).get("company_cooldown_days") or 0)))
-    except (TypeError, ValueError):
-        days = 0
-    if days <= 0:
+    days = int_setting(cfg, "company_cooldown_days")
+    if days <= 0 or not _company_known(company):
         return None
     target = normalize_company(company)
-    if not target:
-        return None
-    try:
-        max_per = max(0, int(float((cfg or {}).get("max_per_company") or 0)))
-    except (TypeError, ValueError):
-        max_per = 0
-    cap = max(1, max_per)
+    cap = max(1, int_setting(cfg, "max_per_company"))
     since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
     rows = conn.execute(
         "SELECT DISTINCT j.portal, j.job_id, j.company"
@@ -501,6 +525,23 @@ def company_in_cooldown(conn: sqlite3.Connection, company: str, cfg: dict,
     if hits >= cap:
         return f"cooldown perusahaan ({hits} lamaran dalam {days} hari)"
     return None
+
+
+def company_skip_reason(conn: sqlite3.Connection, portal: str, job_id: str, company: str, title: str,
+                        profile: dict, cfg: dict) -> tuple[str, bool]:
+    """Alasan melewati lowongan karena perusahaannya → (alasan, permanen); ('', False) = boleh dilamar.
+
+    Hanya alasan permanen yang boleh dicatat sebagai 'skipped'. Cooldown akan berakhir dan antrean
+    di portal lain bisa dibatalkan; kalau dicatat, lowongannya tidak pernah dicoba lagi.
+    """
+    blocked = company_blocked(company, profile)
+    if blocked:
+        return f"perusahaan diblokir: {blocked}", True
+    if (cfg or {}).get("dedup_cross_portal", True) is not False:
+        dup = find_cross_portal_duplicate(conn, portal, job_id, company, title)
+        if dup:
+            return f"duplikat lintas portal ({dup['portal']}:{dup['job_id']})", dup["result"] != "queued"
+    return company_in_cooldown(conn, company, cfg, portal, job_id) or "", False
 
 
 def record_application(conn: sqlite3.Connection, portal: str, job_id: str, cv_key: str,

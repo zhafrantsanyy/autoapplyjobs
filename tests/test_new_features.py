@@ -305,6 +305,7 @@ def test_notify_secrets_discord_and_alert_cooldown(home, monkeypatch):  # noqa: 
 
     monkeypatch.setattr(notify.requests, "post", fake_post)
     monkeypatch.setattr(notify, "_LAST_ALERT", {})
+    monkeypatch.setattr(notify.time, "monotonic", lambda: 30.0)      # komputer baru menyala 30 detik
     notify.save_secrets({
         "telegram_bot_token": "123:tok", "telegram_chat_id": "999",
         "discord_webhook_url": "https://discord.com/api/webhooks/1/abc",
@@ -325,6 +326,7 @@ def test_telegram_bot_two_way_commands_and_auth(home, conn):  # noqa: F811
         encoding="utf-8",
     )
     sent: list[tuple[str, dict | None]] = []
+    telegram_bot._LISTED.clear()
 
     def send(text, markup=None):
         sent.append((text, markup))
@@ -334,19 +336,23 @@ def test_telegram_bot_two_way_commands_and_auth(home, conn):  # noqa: F811
     assert not sent
 
     # /status & /queue
-    st = telegram_bot.handle_update({"message": {"chat": {"id": 999}, "text": "/status"}}, "999", send_fn=send)
+    st = telegram_bot.handle_update({"message": {"chat": {"id": 999}, "from": {"id": 999}, "text": "/status"}}, "999", send_fn=send)
     assert "Kuota 24 jam" in st
-    q_reply = telegram_bot.handle_update({"message": {"chat": {"id": 999}, "text": "/queue"}}, "999", send_fn=send)
+    q_reply = telegram_bot.handle_update({"message": {"chat": {"id": 999}, "from": {"id": 999}, "text": "/queue"}}, "999", send_fn=send)
     assert "Product Analyst" in q_reply
     assert sent[-1][1]["inline_keyboard"][0][0]["callback_data"] == "approve:li-99"
 
+    # nomor baru berlaku setelah daftarnya dikirim
+    assert "/questions" in telegram_bot.handle_update(
+        {"message": {"chat": {"id": 999}, "from": {"id": 999}, "text": "/jawab 1 Yes"}}, "999", send_fn=send)
+    telegram_bot.handle_update({"message": {"chat": {"id": 999}, "from": {"id": 999}, "text": "/questions"}}, "999", send_fn=send)
     # /jawab 1 Yes → menambah aturan ke screening.yaml
-    ans = telegram_bot.handle_update({"message": {"chat": {"id": 999}, "text": "/jawab 1 Yes"}}, "999", send_fn=send)
+    ans = telegram_bot.handle_update({"message": {"chat": {"id": 999}, "from": {"id": 999}, "text": "/jawab 1 Yes"}}, "999", send_fn=send)
     assert "Aturan disimpan" in ans
 
     # callback archive:li-99 → mengarsipkan lowongan
     cb = telegram_bot.handle_update(
-        {"callback_query": {"id": "cb1", "message": {"chat": {"id": 999}}, "data": "archive:li-99"}},
+        {"callback_query": {"id": "cb1", "from": {"id": 999}, "message": {"chat": {"id": 999}}, "data": "archive:li-99"}},
         "999", send_fn=send,
     )
     assert "dilewati" in cb.lower()

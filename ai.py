@@ -46,11 +46,11 @@ MODELS = {
     "anthropic/claude-opus-5-6": ("Claude Opus 5.6 (Anthropic)", (4.0, 20.0, 0.20)),
     "anthropic/claude-sonnet-5-6": ("Claude Sonnet 5.6 (Anthropic)", (2.0, 10.0, 0.10)),
     "anthropic/claude-haiku-5-5": ("Claude Haiku 5.5 (Anthropic)", (0.10, 0.50, 0.01)),
-    "openai/gpt-4o-mini": ("GPT-4o Mini (OpenAI)", (0.15, 0.60, 0.075)),
-    "openai/gpt-4o": ("GPT-4o (OpenAI)", (2.50, 10.0, 1.25)),
-    "gemini/gemini-2.5-flash": ("Gemini 2.5 Flash (Google)", (0.15, 0.60, 0.0375)),
-    "groq/llama-3.3-70b-versatile": ("Llama 3.3 70B (Groq)", (0.59, 0.79, 0.59)),
-    "openrouter/deepseek/deepseek-chat": ("DeepSeek Chat (OpenRouter)", (0.27, 1.10, 0.07)),
+    "openai/gpt-6-luna": ("GPT-6 Luna (OpenAI)", (0.10, 0.50, 0.01)),
+    "openai/gpt-6.2-sol": ("GPT-6.2 Sol (OpenAI)", (2.0, 10.0, 0.10)),
+    "gemini/gemini-3.8-flash": ("Gemini 3.8 Flash (Google)", (0.75, 3.75, 0.075)),
+    "groq/openai/gpt-oss-120b": ("GPT-OSS 120B (Groq)", (0.33, 0.71, 0.165)),
+    "openrouter/deepseek/deepseek-v4-flash": ("DeepSeek V4 Flash (OpenRouter)", (0.09, 0.18, 0.018)),
     "ollama/local": ("Ollama Lokal (offline, tanpa kirim data ke cloud)", None),
     "custom/default": ("Custom OpenAI-compatible Endpoint", None),
 }
@@ -149,6 +149,11 @@ def _provider_endpoint(provider: str, model_name: str, opt: dict | None = None) 
     return info, model_name
 
 
+def _limit(provider: str, n: int) -> dict:
+    """Batas token jawaban; model penalaran OpenAI menolak `max_tokens`."""
+    return {"max_completion_tokens" if provider == "openai" else "max_tokens": n}
+
+
 def save_key(slot: str, model: str, key: str, opt: dict | None = None) -> None:
     """Simpan key setelah dicoba ke providernya."""
     provider, name = split(model)
@@ -165,7 +170,10 @@ def save_key(slot: str, model: str, key: str, opt: dict | None = None) -> None:
         _guard(lambda: c.models.retrieve(actual_name))      # tanpa biaya token
     else:
         # daftar model bisa dibuka tanpa key, jadi key dicoba dengan satu permintaan kecil
-        _post(info, key, "key", {"model": actual_name, "max_tokens": 16, "messages": [{"role": "user", "content": "ok"}]})
+        # token penalaran ikut dihitung; dengan batas 16, sebagian model menolak permintaannya
+        n = 16 if provider.startswith("opencode") else 512
+        _post(info, key, "key", {"model": actual_name, **_limit(provider, n),
+                                 "messages": [{"role": "user", "content": "ok"}]})
     core.write_private(_key_path(slot, model), key)
     _down_until.pop(slot, None)
 
@@ -304,8 +312,9 @@ def _post(info: dict, key: str, session: str, body: dict) -> dict:
     if r.status_code == 401:
         raise AiError(f"API key ditolak {name}. Periksa lagi di Pengaturan > AI. {detail}".strip(), fatal=True)
     if r.status_code == 403:
-        raise AiError(f"{name} menolak akses ke model ini. Cek langganan dan Settings > Privacy > Regions: Global. "
-                      f"{detail}".strip(), fatal=True)
+        hint = "Cek langganan dan Settings > Privacy > Regions: Global." if name.startswith("OpenCode") \
+            else "Cek apakah akunmu boleh memakai model ini."
+        raise AiError(f"{name} menolak akses ke model ini. {hint} {detail}".strip(), fatal=True)
     if r.status_code in (402, 429):
         raise AiError(f"Saldo atau batas pemakaian {name} habis. {detail}".strip(), fatal=True)
     raise AiError(f"{name} menolak permintaan ({r.status_code}). {detail}".strip(),
@@ -318,7 +327,7 @@ def _ask_openai(conn, kind, model, key, instructions, context, prompt, schema, e
     info, actual_name = _provider_endpoint(provider, name, opt)
     # bagian yang sama untuk semua lowongan ditaruh di depan supaya bisa di-cache providernya
     payload: dict = {
-        "model": actual_name, "max_tokens": MAX_TOKENS, "response_format": {"type": "json_object"},
+        "model": actual_name, **_limit(provider, MAX_TOKENS), "response_format": {"type": "json_object"},
         "messages": [
             {"role": "system", "content": f"{instructions}\n\nJawab hanya dengan satu objek JSON yang sesuai skema "
                                           f"ini:\n{json.dumps(schema, ensure_ascii=False)}\n\n{context}"},

@@ -645,7 +645,6 @@ def parse_glints_payload(payload: dict | None, keyword: str = "") -> list[dict]:
 def fetch_glints(keyword: str, location: str, pages: int, delay: float = 1.5) -> list[dict]:
     """Glints — API GraphQL publik searchJobsV3 (tanpa login)."""
     out: list[dict] = []
-    country_code = "ID" if "indonesia" in (location or "indonesia").lower() or not location else "ID"
     page_size = 30
     hdrs = {**HEADERS, "Content-Type": "application/json", "Origin": "https://glints.com",
             "Referer": "https://glints.com/id/opportunities/jobs/explore"}
@@ -655,7 +654,7 @@ def fetch_glints(keyword: str, location: str, pages: int, delay: float = 1.5) ->
             "variables": {
                 "data": {
                     "SearchTerm": keyword or "",
-                    "CountryCode": country_code,
+                    "CountryCode": "ID",
                     "limit": page_size,
                     "offset": page * page_size,
                     "includeExternalJobs": True,
@@ -675,10 +674,15 @@ def fetch_glints(keyword: str, location: str, pages: int, delay: float = 1.5) ->
             break
         items = parse_glints_payload(payload, keyword=keyword)
         out.extend(items)
-        has_more = bool(((payload or {}).get("data") or {}).get("searchJobsV3", {}).get("hasMore"))
+        payload = payload if isinstance(payload, dict) else {}
+        if payload.get("errors"):       # GraphQL menjawab 200 walau kuerinya ditolak
+            err = payload["errors"][0] if isinstance(payload["errors"], list) else payload["errors"]
+            print(f"  ! glints menolak kueri: {str(err.get('message') if isinstance(err, dict) else err)[:120]}",
+                  file=sys.stderr)
+        node = (payload.get("data") or {}).get("searchJobsV3") or {}
         if delay > 0:
             time.sleep(delay)
-        if not items or not has_more:
+        if not items or not node.get("hasMore"):
             break
     return out
 

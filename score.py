@@ -216,7 +216,8 @@ _JABODETABEK = ("jakarta", "bogor", "depok", "tangerang", "bekasi")
 
 _WORK_MODE_PATTERNS = {
     "remote": re.compile(
-        r"\b(fully remote|remote work|remote-first|work from home|wfh|remote position|remote role|100%\s*remote|remote)\b",
+        r"\b(fully remote|remote work|remote-first|work from home|wfh|remote position|remote role|100%\s*remote|"
+        r"remote(?!\s+(?:sensing|control|monitoring|area|site)))\b",
         re.I,
     ),
     "hybrid": re.compile(r"\b(hybrid|hibrida|wfo\s*/\s*wfh|wfh\s*/\s*wfo)\b", re.I),
@@ -228,7 +229,12 @@ _WORK_MODE_PATTERNS = {
 
 _EMP_TYPE_PATTERNS = {
     "full-time": re.compile(r"\b(full[\s-]*time|penuh\s*waktu|permanent|karyawan\s*tetap)\b", re.I),
-    "contract": re.compile(r"\b(contract|kontrak|pkwt|fixed[\s-]*term|project[\s-]*based)\b", re.I),
+    # "Contract Manager" dan "manajemen kontrak" adalah bidang kerja, bukan tipe kerja
+    "contract": re.compile(
+        r"(?<!legal )(?<!smart )(?<!manajemen )(?<!administrasi )"
+        r"\b(contract(?!s?\s+(?:manage|admin|special|officer|negotiat|analy|engineer|law|legal|review|draft|"
+        r"staff|coordinat|executive|compliance|market|farming|manufactur))|kontrak(?!\s+(?:kerja\s*sama|legal|hukum))|"
+        r"pkwt|fixed[\s-]*term|project[\s-]*based)\b", re.I),
     "part-time": re.compile(r"\b(part[\s-]*time|paruh\s*waktu)\b", re.I),
     "internship": re.compile(r"\b(intern|internship|magang)\b", re.I),
     "freelance": re.compile(r"\b(freelance|freelancer|lepas)\b", re.I),
@@ -259,12 +265,13 @@ def detect_work_mode(job: dict) -> str:
 def detect_employment_type(job: dict) -> str:
     """Deteksi tipe kerja lowongan: 'full-time', 'contract', 'part-time', 'internship', 'freelance', atau ''."""
     head = " ".join(str(job.get(k) or "") for k in ("title", "snippet"))
-    full = " ".join(str(job.get(k) or "") for k in ("title", "snippet", "description"))
-    for text in (head, full):
-        for etype in ("internship", "freelance", "part-time", "contract", "full-time"):
-            if _EMP_TYPE_PATTERNS[etype].search(text):
-                return etype
-    return ""
+    for etype in ("internship", "freelance", "part-time", "contract", "full-time"):
+        if _EMP_TYPE_PATTERNS[etype].search(head):
+            return etype
+    # deskripsi sering menyebut beberapa tipe ("full-time; membimbing intern; negosiasi contract").
+    # Hasil ini dipakai untuk membuang lowongan, jadi yang tidak pasti dianggap tidak jelas
+    found = [t for t, pat in _EMP_TYPE_PATTERNS.items() if pat.search(str(job.get("description") or ""))]
+    return found[0] if len(found) == 1 else ""
 
 
 def score_job(job: dict, p: dict, now: datetime | None = None) -> tuple[float, str, bool]:
@@ -458,7 +465,6 @@ def main() -> int:
 
     p = load_profile()
     cfg = core.load_config()
-    dedup_on = cfg.get("dedup_cross_portal", True) is not False
     conn = core.connect()
     cvs = load_cvs(conn)
     texts = cv_texts(conn) if ai.options(cfg)["review"] else {}
@@ -474,15 +480,12 @@ def main() -> int:
     scored = 0
     for r in rows:
         s, reason, skip = score_job(dict(r), p)
-        if not skip and dedup_on:
-            dup = core.find_cross_portal_duplicate(
-                conn, r["portal"], r["job_id"], r["company"] or "", r["title"] or "")
-            if dup:
-                s, reason, skip = 0.0, f"duplikat lintas portal ({dup['portal']}:{dup['job_id']})", True
         if not skip:
-            cd = core.company_in_cooldown(conn, r["company"] or "", cfg, r["portal"], r["job_id"])
-            if cd:
-                s, reason, skip = 0.0, cd, True
+            # status 'skipped' di sini dihitung ulang setiap --rescore, jadi cooldown yang berakhir terbuka lagi
+            why, _ = core.company_skip_reason(
+                conn, r["portal"], r["job_id"], r["company"] or "", r["title"] or "", p, cfg)
+            if why:
+                s, reason, skip = 0.0, why, True
         cv_key, cv_hits = choose_cv(dict(r), cvs, p)
         # kalau sudah ada draft surat lamaran, jangan ganti CV (surat & CV harus sinkron)
         has_draft = conn.execute(

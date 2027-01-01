@@ -16,14 +16,13 @@ Pakai:
 from __future__ import annotations
 
 import argparse
-import json
 import re
-import time
 from pathlib import Path
 from urllib.parse import urlparse
 
 from playwright.sync_api import sync_playwright
 
+import apply_linkedin
 import core
 import coverletter
 import jobstreet_apply as jsa
@@ -32,25 +31,37 @@ import manual_list
 CDP = "http://127.0.0.1:9222"
 
 _ATS_HOSTS = (
-    ("greenhouse", ("greenhouse.io", "job-boards.greenhouse.io")),
-    ("lever", ("jobs.lever.co", "lever.co")),
-    ("workday", ("myworkdayjobs.com", "workday.com")),
-    ("ashby", ("jobs.ashbyhq.com", "ashbyhq.com")),
-    ("google_forms", ("docs.google.com/forms", "forms.gle")),
-    ("smartrecruiters", ("jobs.smartrecruiters.com", "smartrecruiters.com")),
+    ("greenhouse", ("greenhouse.io",)),
+    ("lever", ("lever.co",)),
+    ("workday", ("myworkdayjobs.com", "myworkdaysite.com", "workday.com")),
+    ("ashby", ("ashbyhq.com",)),
+    ("google_forms", ("forms.gle",)),
+    ("smartrecruiters", ("smartrecruiters.com",)),
     ("bamboohr", ("bamboohr.com",)),
     ("icims", ("icims.com",)),
 )
+# halaman iklan di portal: formulir perusahaannya baru terbuka setelah tombol Apply diklik
+_PORTAL_HOSTS = ("linkedin.com", "jobstreet.com", "jobstreet.co.id")
+_APPLY_TEXT = re.compile(r"^\s*(apply|lamar)\b", re.I)
+
+
+def _host(url: str) -> str:
+    return (urlparse((url or "").strip()).hostname or "").lower()
 
 
 def detect_ats(url: str) -> str:
-    """Identifikasi platform ATS dari URL lowongan."""
-    low = (url or "").strip().lower()
-    host = urlparse(low).netloc
-    for name, markers in _ATS_HOSTS:
-        if any(m in host or m in low for m in markers):
+    """Identifikasi platform ATS dari HOST ('clever.com' bukan Lever, begitu juga '?ref=lever.co')."""
+    host = _host(url)
+    for name, domains in _ATS_HOSTS:
+        if jsa._host_is(host, *domains):
             return name
+    if host == "docs.google.com" and urlparse(url.strip()).path.startswith("/forms"):
+        return "google_forms"
     return "generic"
+
+
+def on_portal(url: str) -> bool:
+    return jsa._host_is(_host(url), *_PORTAL_HOSTS)
 
 
 def split_name(full_name: str) -> tuple[str, str]:
@@ -99,75 +110,153 @@ def build_field_values(profile: dict, screen: dict, letter: str = "") -> dict[st
     }
 
 
-_FIELD_MATCHERS: tuple[tuple[str, re.Pattern], ...] = (
-    ("first_name", re.compile(r"\b(first[\s_-]*name|nama\s*depan|given[\s_-]*name)\b", re.I)),
-    ("last_name", re.compile(r"\b(last[\s_-]*name|nama\s*belakang|family[\s_-]*name|surname)\b", re.I)),
-    ("full_name", re.compile(r"\b(full[\s_-]*name|your[\s_-]*name|nama\s*lengkap|^nama$|^name$)\b", re.I)),
-    ("email", re.compile(r"\b(e-?mail|alamat\s*email)\b", re.I)),
-    ("phone", re.compile(r"\b(phone|mobile|telepon|no\.?\s*hp|whatsapp|nomor\s*hp|contact\s*number)\b", re.I)),
-    ("linkedin", re.compile(r"\blinkedin\b", re.I)),
-    ("github", re.compile(r"\bgithub\b", re.I)),
-    ("portfolio", re.compile(r"\b(portfolio|portofolio|website|personal\s*site|blog)\b", re.I)),
-    ("location", re.compile(r"\b(city|domisili|current\s*location|kota\s*tinggal|location)\b", re.I)),
-    ("company", re.compile(r"\b(current\s*company|perusahaan\s*saat\s*ini|employer)\b", re.I)),
-    ("title", re.compile(r"\b(current\s*(job\s*)?title|jabatan\s*saat\s*ini)\b", re.I)),
-    ("university", re.compile(r"\b(university|universitas|school|kampus|alma\s*mater)\b", re.I)),
-    ("cover_letter", re.compile(r"\b(cover\s*letter|surat\s*lamaran|why\s*do\s*you\s*want|additional\s*information)\b", re.I)),
-)
+_FIELD_MATCHERS: tuple[tuple[str, re.Pattern], ...] = tuple((key, re.compile(pat, re.I)) for key, pat in (
+    ("first_name", r"\b(first name|nama depan|given name)\b"),
+    ("last_name", r"\b(last name|nama belakang|family name|surname)\b"),
+    ("full_name", r"\b(full name|your name|nama lengkap)\b|^(legal )?name$|^nama$"),
+    ("email", r"\b(e ?mail|surel)\b"),
+    ("phone", r"\b(phone|telepon|telp|no hp|nomor hp|whatsapp|contact number|nomor kontak)\b(?! (type|model|country|extension))"
+              r"|^mobile( (number|no))?$"),
+    ("linkedin", r"\blinkedin\b"),
+    ("github", r"\bgithub\b"),
+    ("portfolio", r"\b(portfolio|portofolio|personal (web ?)?site|blog)\b|^website( url)?$"),
+    ("location", r"\b(current (location|city)|domisili|kota tinggal)\b|^(location|city|kota)( \(?city\)?)?$"),
+    ("company", r"\b(current (company|employer)|perusahaan saat ini)\b"),
+    ("title", r"\b(current (job )?title|jabatan saat ini)\b"),
+    ("university", r"\b(university|universitas|kampus|alma mater)\b|^school( name)?$"),
+    ("cover_letter", r"\b(cover letter|surat lamaran|additional information)\b"),
+))
+# data orang lain: kontak darurat, pemberi referensi, orang tua, atasan
+_OTHER_PERSON = re.compile(
+    r"\b(emergency|darurat|referr\w*|referen\w*|reference|referensi|relative|kerabat|keluarga|spouse|suami|istri|"
+    r"parent|orang tua|ayah|ibu|mother|father|manager|supervisor|atasan|hrd|recruiter|friend|teman)\b", re.I)
+# nama teknis yang cukup jelas untuk dipakai walau labelnya tidak dikenali
+_NAME_ATTR_KEYS = ("first_name", "last_name", "email", "phone", "linkedin", "github")
+MAX_LABEL_WORDS = 6          # lebih panjang dari ini = pertanyaan, bukan nama kolom
+
+
+def _tidy(text: str) -> str:
+    """Label/nama kolom jadi kata biasa: 'candidate[firstName]' jadi 'candidate first name'."""
+    text = re.sub(r"([a-z])([A-Z])", r"\1 \2", text or "")
+    text = re.sub(r"\((?:required|optional|wajib|opsional)\)|[*:]", " ", text, flags=re.I)
+    return re.sub(r"[\s_\-.\[\]]+", " ", text).strip()
 
 
 def match_standard_value(label: str, name_attr: str, input_type: str, values: dict[str, str],
                          screen: dict) -> tuple[str, str]:
     """Tentukan (nilai, sumber) untuk satu kolom formulir ATS. Return ('', '') jika tidak pasti."""
-    hay = f"{label} {name_attr}".strip()
-    if jsa.is_blocked(label or name_attr, screen):
+    text, name = _tidy(label), _tidy(name_attr)
+    if any(jsa.is_blocked(t, screen) for t in (label, text, name) if t):
         return "", "blocked"
+    if _OTHER_PERSON.search(text or name):
+        return "", ""
     if input_type == "email" and values.get("email"):
         return values["email"], "profile:email"
     if input_type == "tel" and values.get("phone"):
         return values["phone"], "profile:phone"
-    for key, pat in _FIELD_MATCHERS:
-        if pat.search(hay) and values.get(key):
-            return values[key], f"profile:{key}"
-    # fallback ke aturan screening.yaml untuk pertanyaan eksplisit
+    # "Do you have mobile development experience?" bukan kolom nomor HP
+    if not text.endswith("?") and len(text.split()) <= MAX_LABEL_WORDS:
+        for key, pat in _FIELD_MATCHERS:
+            if values.get(key) and (pat.search(text) if text else pat.search(name)):
+                return values[key], f"profile:{key}"
+        for key, pat in _FIELD_MATCHERS:
+            if text and key in _NAME_ATTR_KEYS and values.get(key) and pat.search(name):
+                return values[key], f"profile:{key}"
+    # pertanyaan lain hanya dijawab dari aturan yang ditulis pengguna
     if label:
         ans = jsa.match_rule(label, screen)
-        if ans and not core.is_placeholder(ans):
+        if ans and not core.is_placeholder(ans) and str(ans).upper() != "N/A":
             return str(ans), "screening"
     return "", ""
 
 
 _JS_COLLECT_FIELDS = r"""
 (() => {
-  const vis = (e) => !!(e && e.offsetParent !== null && !e.disabled && !e.readOnly);
   const clean = (s) => (s || "").replace(/\s+/g, " ").trim();
+  // kolom jebakan untuk bot ditaruh di luar layar atau disembunyikan dari pembaca layar
+  const shown = (e) => {
+    const r = e.getBoundingClientRect(), st = getComputedStyle(e);
+    return r.width > 1 && r.height > 1 && r.right > 0 && st.visibility !== "hidden" && st.opacity !== "0"
+      && !e.closest("[aria-hidden=true]");
+  };
+  const textOf = (ids) => (ids || "").split(/\s+/).filter(Boolean)
+    .map((id) => document.getElementById(id)).filter(Boolean).map((x) => x.innerText).join(" ");
+  const groupOf = (e) => {
+    const g = e.closest("fieldset, [role=radiogroup], [role=group], [role=listitem], .field, .form-group");
+    if (!g) return "";
+    const h = g.querySelector("legend, [role=heading], .label") || g.querySelector("label");
+    return clean(textOf(g.getAttribute("aria-labelledby")) || g.getAttribute("aria-label") || (h ? h.innerText : ""));
+  };
   const labelOf = (e) => {
     if (e.labels && e.labels.length) return clean(e.labels[0].innerText);
-    const by = (e.getAttribute("aria-labelledby") || "").split(/\s+/).filter(Boolean)
-      .map((id) => document.getElementById(id)).filter(Boolean).map((x) => x.innerText).join(" ");
     const wrap = e.closest("[role=listitem], .field, .form-group, label");
     const h = wrap ? wrap.querySelector("label, [role=heading], .label") : null;
-    return clean(by || e.getAttribute("aria-label") || (h ? h.innerText : "") || e.getAttribute("placeholder") || "");
+    return clean(textOf(e.getAttribute("aria-labelledby")) || e.getAttribute("aria-label")
+      || (h ? h.innerText : "") || e.getAttribute("placeholder") || "");
   };
-  const out = [];
+  const required = (e) => !!(e.required || e.getAttribute("aria-required") === "true");
+  const fields = [], files = [], manual = [];
   let idx = 0;
   document.querySelectorAll("input, textarea").forEach((el) => {
     const t = (el.type || "text").toLowerCase();
-    if (["hidden", "submit", "button", "reset", "checkbox", "radio", "file"].includes(t)) return;
-    if (!vis(el) || (el.value || "").trim()) return;
+    if (t === "file") {
+      el.dataset.aaFile = String(files.length);
+      files.push({ has: el.files.length > 0, accept: el.accept || "",
+        hint: clean([el.name, el.id, el.getAttribute("aria-label"), labelOf(el), groupOf(el)].join(" ")) });
+      return;
+    }
+    if (["hidden", "submit", "button", "reset", "checkbox", "radio", "password", "search", "image"].includes(t)) return;
+    if (el.disabled || el.readOnly || !shown(el) || (el.value || "").trim()) return;
+    // combobox hanya menerima pilihan dari daftarnya; teks yang diketik hilang saat dikirim
+    if (el.getAttribute("role") === "combobox" || el.hasAttribute("aria-autocomplete")) {
+      if (required(el)) manual.push(labelOf(el) || el.name);
+      return;
+    }
     el.dataset.aaAts = String(++idx);
-    out.push({
-      key: el.dataset.aaAts,
-      tag: el.tagName.toLowerCase(),
-      type: t,
-      name: el.name || el.id || "",
-      label: labelOf(el),
-      required: !!(el.required || el.getAttribute("aria-required") === "true"),
-    });
+    fields.push({ key: el.dataset.aaAts, type: t, name: el.name || el.id || "", label: labelOf(el), required: required(el) });
   });
-  return JSON.stringify(out.slice(0, 80));
+  document.querySelectorAll("select").forEach((el) => {
+    if (required(el) && !el.disabled && shown(el) && !el.value) manual.push(labelOf(el) || el.name);
+  });
+  const seen = new Set();
+  document.querySelectorAll("input[type=radio], input[type=checkbox]").forEach((el) => {
+    const id = el.type + ":" + (el.name || el.id);
+    if (!required(el) || el.disabled || seen.has(id)) return;
+    seen.add(id);
+    const peers = el.type === "radio" && el.name ? [...document.getElementsByName(el.name)] : [el];
+    if (!peers.some((x) => x.checked)) manual.push((el.type === "radio" && groupOf(el)) || labelOf(el) || el.name);
+  });
+  document.querySelectorAll("[role=radiogroup][aria-required=true], [role=listbox][aria-required=true]").forEach((el) => {
+    if (shown(el) && !el.querySelector("[aria-checked=true], [aria-selected=true]:not([data-value=''])"))
+      manual.push(groupOf(el.parentElement || el) || groupOf(el));
+  });
+  return { fields: fields.slice(0, 80), files, manual: [...new Set(manual.filter(Boolean))].slice(0, 40) };
 })()
 """
+
+_CV_HINT = re.compile(r"\b(resume|résumé|cv|curriculum|riwayat hidup)\b", re.I)
+_NOT_CV_HINT = re.compile(r"\b(cover|surat|letter|photo|foto|picture|avatar|ktp|ijazah|transcript|transkrip|portfolio|"
+                          r"portofolio|certificate|sertifikat|image|other|lainnya|supporting|pendukung)\b", re.I)
+
+
+def pick_cv_input(files: list[dict]) -> int | None:
+    """Indeks kolom unggah untuk CV; None bila tidak pasti (CV tidak boleh masuk ke kolom foto/ijazah)."""
+    named = [i for i, f in enumerate(files) if _CV_HINT.search(_tidy(f.get("hint") or ""))]
+    if named:
+        return named[0]
+    neutral = [i for i, f in enumerate(files)
+               if not _NOT_CV_HINT.search(_tidy(f.get("hint") or "")) and not re.fullmatch(r"(\s*(image/[\w*+-]+|\.(jpe?g|png|webp|heic))\s*,?)+", f.get("accept") or "", re.I)]
+    return neutral[0] if len(neutral) == 1 else None
+
+
+def _form_frames(page) -> list:
+    """Halaman utama + iframe formulirnya (Greenhouse dll. sering ditanam di situs perusahaan).
+
+    Iframe lain (iklan, widget chat) tidak diisi: itu sama dengan mengirim data pribadi ke pihak ketiga.
+    """
+    main_host = _host(page.url)
+    return [page.main_frame] + [f for f in page.frames if f is not page.main_frame
+                                and (detect_ats(f.url) != "generic" or (_host(f.url) and _host(f.url) == main_host))]
 
 
 def autofill_page(page, profile: dict, screen: dict, cv_path: Path | None = None, letter: str = "") -> dict:
@@ -176,50 +265,82 @@ def autofill_page(page, profile: dict, screen: dict, cv_path: Path | None = None
     filled: list[str] = []
     unresolved: list[str] = []
     uploaded_cv = False
+    found = 0
 
-    if cv_path and cv_path.is_file():
+    for frame in _form_frames(page):
         try:
-            finputs = page.locator("input[type='file']")
-            for i in range(min(finputs.count(), 3)):
-                fi = finputs.nth(i)
-                attrs = ((fi.get_attribute("name") or "") + " " + (fi.get_attribute("id") or "")
-                         + " " + (fi.get_attribute("aria-label") or "")).lower()
-                if "cover" in attrs and i > 0:
-                    continue
-                fi.set_input_files(str(cv_path))
-                uploaded_cv = True
-                filled.append(f"CV ({cv_path.name})")
-                break
-        except Exception:  # noqa: BLE001
-            pass
-
-    try:
-        raw = page.evaluate(_JS_COLLECT_FIELDS)
-        fields = json.loads(raw) if raw else []
-    except Exception:  # noqa: BLE001
-        fields = []
-
-    for f in fields:
-        label = f.get("label") or f.get("name") or ""
-        val, src = match_standard_value(f.get("label") or "", f.get("name") or "", f.get("type") or "", values, screen)
-        if not val:
-            if f.get("required") or src == "blocked":
-                unresolved.append(f"{label} ({src or 'kosong'})")
+            info = frame.evaluate(_JS_COLLECT_FIELDS)
+        except Exception:  # noqa: BLE001  # iframe keburu hilang
             continue
-        try:
-            loc = page.locator(f"[data-aa-ats='{f['key']}']").first
-            loc.fill(val, timeout=3000)
-            filled.append(f"{label[:40]} [{src}]")
-        except Exception:  # noqa: BLE001
-            if f.get("required"):
-                unresolved.append(f"{label} (gagal isi)")
+        fields, files = info["fields"], info["files"]
+        found += len(fields) + len(files) + len(info["manual"])
+
+        if files and not uploaded_cv:
+            pick = pick_cv_input(files)
+            if pick is not None and files[pick]["has"]:
+                uploaded_cv = True
+            elif pick is not None and cv_path and cv_path.is_file():
+                try:
+                    frame.locator(f"[data-aa-file='{pick}']").first.set_input_files(str(cv_path))
+                    uploaded_cv = True
+                    filled.append(f"CV ({cv_path.name})")
+                    # sebagian ATS membaca CV lalu mengisi kolomnya sendiri: jangan berebut mengisi
+                    page.wait_for_timeout(2000)
+                    fields = frame.evaluate(_JS_COLLECT_FIELDS)["fields"]
+                except Exception:  # noqa: BLE001
+                    pass
+            if not uploaded_cv:
+                unresolved.append("CV (unggah manual)")
+
+        for f in fields:
+            label = f["label"] or f["name"]
+            val, src = match_standard_value(f["label"], f["name"], f["type"], values, screen)
+            if not val:
+                if f["required"] or src == "blocked":
+                    unresolved.append(f"{label} ({src or 'kosong'})")
+                continue
+            try:
+                frame.locator(f"[data-aa-ats='{f['key']}']").first.fill(val, timeout=3000)
+                filled.append(f"{label[:40]} [{src}]")
+            except Exception:  # noqa: BLE001
+                if f["required"]:
+                    unresolved.append(f"{label} (gagal isi)")
+        unresolved += [f"{label[:80]} (pilih sendiri)" for label in info["manual"]]
 
     return {
-        "ats": detect_ats(getattr(page, "url", "") or ""),
+        "ats": next((a for a in (detect_ats(f.url) for f in _form_frames(page)) if a != "generic"), "generic"),
+        "found": found,
         "filled": filled,
         "unresolved": unresolved,
         "uploaded_cv": uploaded_cv,
     }
+
+
+def open_external_form(page):
+    """Dari halaman iklan LinkedIn ke formulir perusahaan. Return tab formulirnya, atau None.
+
+    Easy Apply tidak diklik: itu formulir LinkedIn sendiri, urusannya apply_linkedin.py.
+    """
+    for el in page.locator("button:visible, a:visible").filter(has_text=_APPLY_TEXT).all()[:6]:
+        label = core.clean(f"{el.inner_text()} {el.get_attribute('aria-label') or ''}").lower()
+        if any(k in label for k in apply_linkedin.EASY_APPLY_LABELS):
+            continue
+        before = len(page.context.pages)
+        try:
+            el.click(timeout=5000)
+        except Exception:  # noqa: BLE001
+            continue
+        for _ in range(16):
+            page.wait_for_timeout(500)
+            tab = page.context.pages[-1] if len(page.context.pages) > before else page
+            if tab.url.startswith("http") and not on_portal(tab.url):
+                try:
+                    tab.wait_for_load_state("domcontentloaded", timeout=20000)
+                except Exception:  # noqa: BLE001
+                    pass
+                return tab
+        return None
+    return None
 
 
 def main() -> int:
@@ -262,26 +383,43 @@ def main() -> int:
         finally:
             conn.close()
 
-    if not url:
-        print("URL lowongan tidak tersedia")
+    if not url.lower().startswith(("http://", "https://")):
+        print("URL lowongan tidak tersedia atau tidak valid")
         return 1
+    if args.job and not args.url and portal == "jobstreet":
+        url = f"https://id.jobstreet.com/job/{jid}/apply"       # dialihkan JobStreet ke situs perusahaan
 
-    print(f"Membuka formulir ATS ({detect_ats(url)}): {url}")
+    print(f"Membuka: {url}")
     with sync_playwright() as pw:
         browser = core.connect_chrome(pw, args.cdp)
         page = core.open_tab(browser)
-        page.goto(url, wait_until="domcontentloaded", timeout=30000)
-        time.sleep(2.5)
-        res = autofill_page(page, profile, screen, cv_path, letter)
+        try:
+            page.goto(url, wait_until="domcontentloaded", timeout=60000)
+        except Exception as exc:  # noqa: BLE001
+            core.show_tab(page)
+            print(f"Halaman tidak bisa dibuka: {str(exc).splitlines()[0][:150]}")
+            return 1
+        page.wait_for_timeout(4000)
+        if on_portal(page.url) and args.job and portal == "linkedin":
+            page = open_external_form(page) or page
+            page.wait_for_timeout(3000)
         core.show_tab(page)
+        if on_portal(page.url):
+            print("Formulir perusahaan belum terbuka. Klik Apply/Lamar di tab itu (login dulu kalau diminta),\n"
+                  "salin alamat formulirnya, lalu jalankan: ats_autofill.py --url <alamat>")
+            return 1
+        res = autofill_page(page, profile, screen, cv_path, letter)
         print(f"Platform: {res['ats']} | Terisi: {len(res['filled'])} kolom | CV diunggah: {res['uploaded_cv']}")
         for item in res["filled"][:15]:
             print("  +", item)
         if res["unresolved"]:
             print("Perlu diisi manual:")
-            for u in res["unresolved"][:10]:
-                print("  ?", u)
-        print("Tab Chrome dibiarkan terbuka. Periksa semua isian lalu klik Submit sendiri.")
+            for u in res["unresolved"][:20]:
+                print("  -", u)
+        if not res["found"]:
+            print("Belum ada formulir di halaman ini. Klik Apply di tab itu, lalu jalankan lagi dengan --url.")
+        else:
+            print("Tab Chrome dibiarkan terbuka. Periksa semua isian lalu klik Submit sendiri.")
     return 0
 
 

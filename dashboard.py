@@ -51,7 +51,7 @@ BACKGROUND_ENV = "AUTOAPPLY_BACKGROUND"
 MAX_JSON = 1_000_000
 CHROME_WAIT = 60        # detik
 MAX_CV = 20_000_000
-MAX_BACKUP = 50_000_000
+MAX_BACKUP = 200_000_000
 # koneksi ke localhost tidak boleh lewat proxy sistem
 _LOCAL = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -147,9 +147,11 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     # ---------------------------------------------------------------- respons
-    def _send(self, status: int, body: bytes, ctype: str) -> None:
+    def _send(self, status: int, body: bytes, ctype: str, filename: str = "") -> None:
         self.send_response(status)
         self.send_header("Content-Type", ctype)
+        if filename:
+            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -234,15 +236,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"rows": data.email_suggestions(conn)})
             if path == "/api/ics":
                 fname, ics = data.interview_ics(conn, q.get("portal", ""), q.get("id", ""))
-                body = ics.encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "text/calendar; charset=utf-8")
-                self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
-                self.send_header("Content-Length", str(len(body)))
-                self.send_header("Cache-Control", "no-store")
-                self.end_headers()
-                self.wfile.write(body)
-                return
+                return self._send(200, ics.encode("utf-8"), "text/calendar; charset=utf-8", fname)
             if path == "/api/cv/gaps":
                 return self._json({"rows": data.tailor.cv_gaps(conn, core.load_profile(),
                                                                core.min_score(core.load_config()))})
@@ -299,7 +293,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"message": f"{name} tersimpan" + (" dan sedang dibaca" if started else
                                ". Klik Baca ulang CV setelah proses yang berjalan selesai")})
         if url.path == "/api/restore":
-            res = settings.restore_backup_zip(self._body(MAX_BACKUP))
+            raw = self._body(MAX_BACKUP)
+            if self.server.runner.busy:
+                raise ApiError(409, "Bot sedang berjalan. Tunggu selesai atau hentikan dulu sebelum memulihkan backup.")
+            res = settings.restore_backup_zip(raw)
             return self._json({"message": f"Backup dipulihkan ({res['count']} file)", **res})
         try:
             body = json.loads(self._body(MAX_JSON) or b"{}")
@@ -423,8 +420,6 @@ class Handler(BaseHTTPRequestHandler):
             rows = data.email_suggestions(conn)
         except ValueError as exc:
             raise ApiError(400, str(exc)) from exc
-        except Exception as exc:  # noqa: BLE001
-            raise ApiError(502, f"Gagal memindai email: {str(exc)[:180]}") from exc
         finally:
             conn.close()
         self._json({"message": f"Diperiksa {res['checked']} email, {res['added']} usulan baru", **res, "rows": rows})
@@ -452,8 +447,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _housekeeping(self, body: dict) -> None:
         cfg = core.load_config()
-        arch = _int(body.get("archive_days"), int(cfg.get("housekeeping_archive_days") or 30))
-        prune = _int(body.get("prune_days"), int(cfg.get("housekeeping_prune_days") or 14))
+        arch = _int(body.get("archive_days"), core.int_setting(cfg, "housekeeping_archive_days") or 30)
+        prune = _int(body.get("prune_days"), core.int_setting(cfg, "housekeeping_prune_days") or 14)
         conn = core.connect()
         try:
             res = data.run_housekeeping(conn, max(0, arch), max(0, prune))

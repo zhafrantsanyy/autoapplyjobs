@@ -12,15 +12,19 @@ import io
 import json
 import re
 import shutil
+import sqlite3
+import tempfile
 import threading
 import time
 import zipfile
+import zlib
 from pathlib import Path
 
 import yaml
 
 import ai
 import core
+import cv_index
 import dash_schedule
 import email_sync
 import jobstreet_apply as jsa
@@ -312,8 +316,8 @@ def read_config() -> dict:
         "linkedin_queue_limit": core.linkedin_queue_limit(c),
         "linkedin_easy_apply_only": c.get("linkedin_easy_apply_only", True) is not False,
         "dedup_cross_portal": c.get("dedup_cross_portal", True) is not False,
-        "company_cooldown_days": int(c.get("company_cooldown_days") or 0),
-        "max_per_company": int(c.get("max_per_company") or 0),
+        "company_cooldown_days": core.int_setting(c, "company_cooldown_days"),
+        "max_per_company": core.int_setting(c, "max_per_company"),
         "portal_options": list(PORTALS),
     }
 
@@ -382,6 +386,13 @@ def read_ai(conn) -> dict:
                         "local": ai.is_local_provider(k)} for k, v in ai.MODELS.items()]}
 
 
+def _url(value, label: str) -> str:
+    url = _text(value, label, 300)
+    if url and not re.match(r"https?://[^\s/]", url, re.I):
+        raise SettingsError(f"{label} harus diawali http:// atau https://")
+    return url
+
+
 AI_SLOTS = {"utama": "model", "cadangan": "fallback"}
 
 
@@ -392,11 +403,11 @@ def save_ai(form: dict) -> bool:
                 "ai_daily_limit": _number(form.get("ai_daily_limit"), "Batas lowongan per hari", 0, 100),
                 "ai_review": form.get("ai_review") is True, "ai_letters": form.get("ai_letters") is True}
     if "ai_ollama_url" in form:
-        ch["ai_ollama_url"] = _text(form.get("ai_ollama_url"), "URL Ollama", 300) or ai.DEFAULT_OLLAMA_URL
+        ch["ai_ollama_url"] = _url(form.get("ai_ollama_url"), "URL Ollama") or ai.DEFAULT_OLLAMA_URL
     if "ai_ollama_model" in form:
         ch["ai_ollama_model"] = _text(form.get("ai_ollama_model"), "Model Ollama", 120) or ai.DEFAULT_OLLAMA_MODEL
     if "ai_custom_url" in form:
-        ch["ai_custom_url"] = _text(form.get("ai_custom_url"), "URL Custom AI", 300)
+        ch["ai_custom_url"] = _url(form.get("ai_custom_url"), "URL Custom AI")
     if "ai_custom_model" in form:
         ch["ai_custom_model"] = _text(form.get("ai_custom_model"), "Model Custom AI", 120)
 
@@ -443,16 +454,16 @@ def read_tools() -> dict:
         "telegram_token_tail": tok[-4:] if tok else "",
         "has_discord_webhook": bool(hook),
         "smtp_host": str(sec.get("smtp_host") or ""),
-        "smtp_port": int(sec.get("smtp_port") or 587),
+        "smtp_port": core.int_setting(sec, "smtp_port", 587),
         "smtp_user": str(sec.get("smtp_user") or ""),
         "smtp_to": str(sec.get("smtp_to") or ""),
         "has_smtp_password": bool(sec.get("smtp_password")),
-        "housekeeping_archive_days": int(c.get("housekeeping_archive_days") or 0),
-        "housekeeping_prune_days": int(c.get("housekeeping_prune_days") or 0),
+        "housekeeping_archive_days": core.int_setting(c, "housekeeping_archive_days"),
+        "housekeeping_prune_days": core.int_setting(c, "housekeeping_prune_days"),
         "email_sync_enabled": c.get("email_sync_enabled") is True,
         "email_sync_mode": str(c.get("email_sync_mode") or "imap"),
         "email_imap_host": str(c.get("email_imap_host") or ""),
-        "email_imap_port": int(c.get("email_imap_port") or 993),
+        "email_imap_port": core.int_setting(c, "email_imap_port", 993),
         "email_imap_user": str(c.get("email_imap_user") or ""),
         "has_imap_password": bool(email_sync.load_imap_password()),
     }
@@ -537,66 +548,126 @@ def test_screening_rule(question: str) -> dict:
             "note": "Tidak cocok aturan mana pun. Bot akan berhenti dan mencatat ke menu Pertanyaan."}
 
 
+MAX_RESTORE = 300_000_000       # byte setelah diekstrak
+
+
+def _db_snapshot(path: Path) -> None:
+    """Salinan jobs.db yang utuh. Menyalin filenya saja tidak cukup: perubahan terbaru ada di jobs.db-wal."""
+    src = core.connect()
+    try:
+        dst = sqlite3.connect(str(path))
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+    finally:
+        src.close()
+
+
 def create_backup_zip() -> bytes:
     """Buat arsip ZIP berisi YAML pengaturan, folder CV, dan database jobs.db (tanpa secrets)."""
     buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+    with _LOCK, tempfile.TemporaryDirectory() as tmp, \
+            zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED, strict_timestamps=False) as zf:
         for name in core.USER_FILES:
             p = core.HERE / name
             if p.is_file():
                 zf.write(p, name)
-        if core.CV_DIR.is_dir():
-            for p in sorted(core.CV_DIR.iterdir()):
-                if p.is_file() and not p.is_symlink() and not p.name.startswith("."):
-                    zf.write(p, f"cv/{p.name}")
+        for p in cv_index.cv_files():
+            if not p.is_symlink():
+                zf.write(p, f"cv/{p.name}")
         if core.DB.is_file():
-            zf.write(core.DB, "data/jobs.db")
+            snap = Path(tmp) / "jobs.db"
+            _db_snapshot(snap)
+            zf.write(snap, "data/jobs.db")
     return buf.getvalue()
 
 
+def _check_db(path: Path) -> None:
+    try:
+        db = sqlite3.connect(str(path))
+        try:
+            ok = db.execute("PRAGMA quick_check").fetchone()[0] == "ok"
+            tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        finally:
+            db.close()
+    except sqlite3.DatabaseError as exc:
+        raise SettingsError("data/jobs.db di backup rusak atau bukan database") from exc
+    if not ok or not {"jobs", "applications"} <= tables:
+        raise SettingsError("data/jobs.db di backup rusak atau bukan database AutoApply")
+
+
+def _restore_db(src_path: Path) -> None:
+    """Isi ulang database lewat SQLite, bukan menimpa filenya: sisa jobs.db-wal yang lama akan
+    tercampur ke file baru dan merusaknya, dan di Windows file yang sedang dibuka tidak bisa ditimpa."""
+    live = core.connect()
+    try:
+        if live.execute("SELECT 1 FROM jobs LIMIT 1").fetchone() and core._backup_db(live) is None:
+            raise SettingsError("Database sekarang tidak bisa dicadangkan, jadi tidak ada yang diganti")
+        src = sqlite3.connect(str(src_path))
+        try:
+            src.backup(live)
+        finally:
+            src.close()
+    except sqlite3.Error as exc:
+        raise SettingsError(f"Database tidak bisa dipulihkan: {str(exc)[:120]}") from exc
+    finally:
+        live.close()
+    core.connect().close()              # migrasi kalau backup-nya dari versi lama
+
+
 def restore_backup_zip(raw: bytes) -> dict:
-    """Pulihkan konfigurasi, CV, dan DB dari ZIP hasil backup (validasi path & YAML ketat)."""
+    """Pulihkan konfigurasi, CV, dan DB dari ZIP hasil backup.
+
+    Semua isi diperiksa dulu sebelum ada yang ditulis, supaya ZIP yang rusak tidak meninggalkan
+    data setengah baru setengah lama.
+    """
     if not raw:
         raise SettingsError("File backup kosong")
-    try:
-        zf = zipfile.ZipFile(io.BytesIO(raw))
-    except zipfile.BadZipFile as exc:
-        raise SettingsError("File bukan arsip ZIP yang valid") from exc
-    restored: list[str] = []
-    with zf, _LOCK:
-        for info in zf.infolist():
-            name = info.filename.replace("\\", "/")
-            if info.is_dir() or name.startswith("/") or ".." in name.split("/"):
-                continue
-            data_bytes = zf.read(info)
-            if name in core.USER_FILES:
-                text = data_bytes.decode("utf-8")
-                _parse(text, name)
-                dst = core.HERE / name
-                if dst.exists():
-                    _backup(dst)
-                core.write_private(dst, text)
-                restored.append(name)
-            elif name.startswith("cv/") and name.count("/") == 1:
-                fname = name.split("/", 1)[1]
-                if not fname or fname.startswith("."):
-                    continue
-                core.CV_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
-                dst = core.CV_DIR / fname
-                dst.write_bytes(data_bytes)
-                core.harden_file(dst)
-                restored.append(name)
-            elif name == "data/jobs.db":
-                if not data_bytes.startswith(b"SQLite format 3\x00"):
-                    raise SettingsError("data/jobs.db di backup bukan file SQLite valid")
-                core.DATA_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
-                if core.DB.exists():
-                    shutil.copy2(core.DB, core.DB.with_name(f"jobs.db.bak-restore-{time.strftime('%Y%m%d-%H%M%S')}"))
-                core.DB.write_bytes(data_bytes)
-                core.harden_file(core.DB)
-                restored.append(name)
-    if not restored:
-        raise SettingsError("Arsip ZIP tidak memuat file AutoApply yang dikenali")
+    yamls: dict[str, str] = {}
+    cvs: dict[str, bytes] = {}
+    has_db = False
+    with tempfile.TemporaryDirectory() as tmp, _LOCK:
+        db_path = Path(tmp) / "jobs.db"
+        try:
+            with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+                if sum(i.file_size for i in zf.infolist()) > MAX_RESTORE:
+                    raise SettingsError("Isi backup terlalu besar")
+                for info in zf.infolist():
+                    name = info.filename
+                    if name in core.USER_FILES:
+                        yamls[name] = zf.read(info).decode("utf-8")
+                        _parse(yamls[name], name)
+                    elif name.startswith("cv/"):
+                        fname = name[3:]
+                        if (fname and not fname.startswith(".") and not re.search(r'[<>:"/\\|?*\x00-\x1f]', fname)
+                                and Path(fname).suffix.lower() in cv_index.CV_SUFFIXES):
+                            cvs[fname] = zf.read(info)
+                    elif name == "data/jobs.db":
+                        db_path.write_bytes(zf.read(info))
+                        has_db = True
+        except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, NotImplementedError) as exc:
+            raise SettingsError("File bukan arsip ZIP yang valid") from exc
+        except UnicodeDecodeError as exc:
+            raise SettingsError("File pengaturan di backup tidak bisa dibaca") from exc
+        if has_db:
+            _check_db(db_path)
+        restored = [*yamls, *(f"cv/{n}" for n in cvs), *(["data/jobs.db"] if has_db else [])]
+        if not restored:
+            raise SettingsError("Arsip ZIP tidak memuat file AutoApply yang dikenali")
+
+        if has_db:                      # paling mungkin gagal, jadi didahulukan
+            _restore_db(db_path)
+        for name, text in yamls.items():
+            dst = core.HERE / name
+            if dst.exists():
+                _backup(dst)
+            core.write_private(dst, text)
+        core.CV_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+        for fname, content in cvs.items():
+            dst = core.CV_DIR / fname
+            dst.write_bytes(content)
+            core.harden_file(dst)
     return {"restored": restored, "count": len(restored)}
 
 
