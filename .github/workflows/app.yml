@@ -75,6 +75,8 @@ jobs:
         run: pip install --prefer-binary -r requirements.txt -r requirements-dev.txt "pyinstaller>=6.10" pillow
       - name: Tes dashboard di Mac
         run: pytest -q tests/test_dashboard.py tests/test_general_professions.py
+      - name: Bot tidak merebut layar di Mac
+        run: pytest -q -rs tests/test_background_tabs.py
       - name: Bangun aplikasi
         run: |
           python packaging/build.py
