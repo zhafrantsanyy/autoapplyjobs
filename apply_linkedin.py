@@ -927,11 +927,13 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     g = ap.add_mutually_exclusive_group(required=True)
     g.add_argument("--probe", type=int)
-    g.add_argument("--queue", type=int)
+    g.add_argument("--queue", type=int, nargs="?", const=True,
+                   help="jumlah yang disiapkan; tanpa angka = linkedin_queue_limit di config.yaml")
     g.add_argument("--approve")
     g.add_argument("--approve-many", help="beberapa JOB_ID dipisah koma")
     g.add_argument("--list", action="store_true")
-    ap.add_argument("--min-score", type=float, default=50)
+    ap.add_argument("--min-score", type=float, default=None,
+                    help="default: min_apply_score di config.yaml")
     ap.add_argument("--min-gap", type=int, default=60, help="jeda minimal --approve-many (detik)")
     ap.add_argument("--max-gap", type=int, default=150, help="jeda maksimal --approve-many (detik)")
     ap.add_argument("--retry-failed", action="store_true",
@@ -956,6 +958,8 @@ def main() -> int:
         return cmd_list(conn)
 
     cfg = core.load_config()
+    min_score = core.min_score(cfg) if args.min_score is None else args.min_score
+    queue = core.linkedin_queue_limit(cfg) if args.queue is True else args.queue
     screen = core.load_screen()
     profile = core.load_profile()
     if (args.queue is not None or args.approve or many) and not core.preflight_ok(profile, screen, cfg):
@@ -967,13 +971,13 @@ def main() -> int:
             print("Chrome tidak punya context/tab — buka Chrome bot dulu")
             return 1
         if args.probe is not None:
-            return cmd_probe(browser, conn, args.probe, args.min_score)
+            return cmd_probe(browser, conn, args.probe, min_score)
         if args.approve:
             return cmd_approve(browser, conn, args.approve, cfg=cfg)
         if many:
             return cmd_approve_many(browser, conn, many, cfg=cfg, min_gap=args.min_gap, max_gap=args.max_gap)
         if args.queue is not None:
-            return cmd_queue(browser, conn, args.queue, args.min_score, screen, cfg=cfg,
+            return cmd_queue(browser, conn, queue, min_score, screen, cfg=cfg,
                              retry_failed=args.retry_failed, retry_review=args.retry_review)
     return 1
 

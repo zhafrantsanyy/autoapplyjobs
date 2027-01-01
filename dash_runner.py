@@ -13,7 +13,6 @@ from dataclasses import dataclass, replace
 import ai
 import core
 
-MIN_SCORE = core.MIN_SCORE
 LOG_LINES = 5000
 # "progres 12/40, sisa sekitar 35 menit" (dicetak skrip yang lama, mis. enrich.py)
 PROGRESS = re.compile(r"progres (\d+/\d+)(?:, (.+))?")
@@ -35,7 +34,8 @@ class Step:
     portal: str = ""
 
 
-# Urutan & argumen sama dengan jalan.bat (dijaga oleh tests/test_dashboard.py)
+# Urutan & argumen sama dengan jalan.bat (dijaga oleh tests/test_dashboard.py).
+# Skor minimal & jumlah antrean LinkedIn dibaca skripnya sendiri dari config.yaml
 PIPELINE = (
     Step("jobstreet_search", "Cari lowongan JobStreet", ("jobstreet_cdp.py", "--pages", "2"), chrome=True,
          portal="jobstreet"),
@@ -49,19 +49,19 @@ PIPELINE = (
     Step("ai_review", "Nilai kecocokan dengan AI", ("ai_review.py",), portal="ai"),
     Step("coverletter", "Buat surat lamaran", ("coverletter.py", "--top", "80")),
     Step("batch_apply", "Lamar otomatis di JobStreet",
-         ("batch_apply.py", "--min-score", str(MIN_SCORE), "--min-gap", "90", "--max-gap", "240"),
+         ("batch_apply.py", "--min-gap", "90", "--max-gap", "240"),
          chrome=True, preflight=True, stop="gap", portal="jobstreet"),
     Step("linkedin_probe", "Cek lowongan LinkedIn Easy Apply",
-         ("apply_linkedin.py", "--probe", "15", "--min-score", str(MIN_SCORE)), chrome=True, portal="linkedin"),
+         ("apply_linkedin.py", "--probe", "15"), chrome=True, portal="linkedin"),
     Step("linkedin_queue", "Siapkan Easy Apply sampai Review",
-         ("apply_linkedin.py", "--queue", "3", "--min-score", str(MIN_SCORE)), chrome=True, preflight=True,
+         ("apply_linkedin.py", "--queue"), chrome=True, preflight=True,
          portal="linkedin"),
     Step("linkedin_list", "Daftar yang menunggu persetujuan", ("apply_linkedin.py", "--list")),
     Step("notify", "Notifikasi ringkasan", ("notify.py",)),
 )
 CV_SCAN = Step("cv_scan", "Baca file CV", ("cv_index.py", "--scan"))
 DRY_RUN = Step("dry_run", "Uji coba isi 1 formulir tanpa mengirim",
-               ("batch_apply.py", "--min-score", str(MIN_SCORE), "--limit", "1", "--dry-run"), chrome=True)
+               ("batch_apply.py", "--limit", "1", "--dry-run"), chrome=True)
 # langkah yang membaca antrean lowongan sekali di awal lalu mengolahnya
 APPLYING = ("batch_apply", "linkedin_queue", "approve")
 

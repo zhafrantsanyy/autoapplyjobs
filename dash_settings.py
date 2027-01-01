@@ -23,6 +23,7 @@ import core
 KEEP_BACKUPS = 10
 PORTALS = ("linkedin", "dealls", "kalibrr", "karirhub", "himalayas")
 MIN_LINKEDIN_DELAY = 10
+MAX_LINKEDIN_QUEUE = 15        # sama dengan jumlah yang dicek Easy Apply-nya per proses
 
 _LOCK = threading.Lock()
 
@@ -287,6 +288,8 @@ def read_config() -> dict:
         "daily_apply_limit": core.daily_cap(c),
         "linkedin_request_delay": 20 if delay is None else delay,
         "search_max_age_days": core.max_age_days(c),
+        "min_apply_score": round(core.min_score(c)),
+        "linkedin_queue_limit": core.linkedin_queue_limit(c),
         "linkedin_easy_apply_only": c.get("linkedin_easy_apply_only", True) is not False,
         "portal_options": list(PORTALS),
     }
@@ -310,6 +313,11 @@ def save_config(form: dict) -> bool:
         ch["daily_apply_limit"] = _number(form["daily_apply_limit"], "Batas harian", 0, 100)
     if "search_max_age_days" in form:
         ch["search_max_age_days"] = _number(form["search_max_age_days"], "Umur lowongan", 0, 31)
+    if "min_apply_score" in form:
+        ch["min_apply_score"] = _number(form["min_apply_score"], "Skor minimum", 0, 100)
+    if "linkedin_queue_limit" in form:
+        ch["linkedin_queue_limit"] = _number(form["linkedin_queue_limit"], "Jumlah LinkedIn per proses",
+                                             0, MAX_LINKEDIN_QUEUE)
     if "linkedin_easy_apply_only" in form:
         ch["linkedin_easy_apply_only"] = form["linkedin_easy_apply_only"] is True
     delay = form.get("linkedin_request_delay")

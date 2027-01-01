@@ -5,8 +5,24 @@ Repo: <https://github.com/zhafrantsanyy/autoapplyjobs>
 Bot yang mencari lowongan di **JobStreet** dan **LinkedIn**, mencocokkannya dengan
 CV kamu, membuat surat lamaran, lalu melamar otomatis.
 
-Semua jalan di **laptop kamu sendiri** (Windows). Tidak butuh VPS, tidak butuh
-server, tidak butuh langganan apa pun.
+## Pilih dulu: manual atau otomatis penuh
+
+Bot hanya bekerja selama komputernya menyala. Jadi tentukan dulu cara pakainya:
+
+| | Manual | Otomatis setiap hari |
+|---|---|---|
+| Dijalankan di | Laptop atau PC pribadi | Komputer yang menyala terus, atau VPS Windows |
+| Cara mulai | Kamu klik **Cari dan lamar** saat mau melamar | Jadwal menjalankannya tiap hari ([bagian 11](#11-otomatis-tiap-hari-opsional)) |
+| Komputer | Menyala dan tidak sleep sampai proses selesai, lalu boleh dimatikan | Menyala terus, tidak sleep, Chrome bot tetap terbuka dan login |
+| Pemasangan | Aplikasi Windows/Mac, atau kode sumber | Kode sumber di Windows. Aplikasi terpasang belum punya jadwal |
+| Biaya tambahan | Tidak ada | Sewa VPS, atau listrik komputer yang menyala terus |
+
+Mulailah dari manual. VPS **tidak wajib**, dan hanya berguna kalau kamu mau bot jalan tiap hari tanpa
+menyalakan laptop sendiri.
+
+Otomatis penuh pun tetap butuh kamu sesekali: lamaran LinkedIn menunggu persetujuanmu, pertanyaan
+baru perlu dijawab, dan login ulang atau captcha harus diselesaikan sendiri. Yang terkirim tanpa
+persetujuan satu per satu hanya lamaran JobStreet.
 
 **Cara termudah: pasang aplikasinya.** Buka `AutoApply-Setup.exe` (Windows) atau
 file `.dmg` (Mac), lalu ikuti langkahnya. Tidak perlu memasang Python; yang dibutuhkan hanya Google Chrome.
@@ -27,10 +43,10 @@ Biarkan jendela hitamnya terbuka selama dipakai.
 | Menu | Isinya |
 |---|---|
 | Ringkasan | Daftar persiapan, kuota 24 jam, tombol jalankan/hentikan bot, log langsung, grafik 14 hari |
-| Lamaran | Yang perlu tindakanmu (kirim LinkedIn, tinjau, lamar manual), terkirim, follow up, gagal, unduh Excel |
-| Lowongan | Semua lowongan dengan skor, pencarian, detail, surat lamaran, dan tombol Lewati |
+| Lamaran | Yang perlu tindakanmu (kirim LinkedIn, tinjau, lamar manual), terkirim dan kabarnya, follow up, tingkat balasan per CV dan portal, gagal, unduh Excel |
+| Lowongan | Semua lowongan dengan skor, pencarian, detail, skill yang cocok dengan CV, surat lamaran, dan tombol Lewati |
 | Pertanyaan | Pertanyaan screening yang membuat bot berhenti. Jawab di sini, aturannya masuk ke `screening.yaml` |
-| Pengaturan | Isi `profile.yaml`, `screening.yaml`, `config.yaml`, dan unggah CV lewat formulir |
+| Pengaturan | Isi `profile.yaml`, `screening.yaml`, `config.yaml`, unggah CV, dan lihat saran perbaikan CV |
 
 Yang perlu diketahui:
 
@@ -46,6 +62,13 @@ Yang perlu diketahui:
 - Lowongan yang tertahan pertanyaan dicoba lagi otomatis setelah kamu menjawabnya.
   **Antrekan lagi** di menu Lamaran memaksa coba ulang, termasuk untuk yang gagal teknis.
   **Siapkan ulang** melakukan hal yang sama untuk LinkedIn, misalnya kalau tab Chrome-nya sudah tertutup.
+- **Catat kabar dari perusahaan** di Lamaran > Terkirim: Dibalas, Wawancara, atau Ditolak. Bot tidak membaca
+  email atau pesanmu, jadi ini diisi sendiri. Lamaran yang sudah ada kabarnya hilang dari daftar follow up.
+  Yang ditandai **Sudah saya follow up** muncul lagi setelah 7 hari, maksimal dua kali.
+- Tab **Balasan** membandingkan CV dan portal berdasarkan kabar yang kamu catat. Persentasenya baru muncul
+  setelah 10 lamaran.
+- **Saran perbaikan CV** ada di Pengaturan > CV: skill yang sering diminta lowongan tetapi belum tertulis di CV.
+  Yang dikenali hanya skill di profilmu dan kamus bawaan (kebanyakan bidang digital, data, dan kantor).
 - Dashboard hanya bisa dibuka dari laptop ini dan tidak punya opsi untuk dibuka ke jaringan.
 - File YAML tetap bisa diedit manual. Sebelum menyimpan, dashboard membuat cadangan
   `*.bak-dash-*` (10 terbaru).
@@ -155,6 +178,7 @@ autoapply/
 ├─ quickstart.py        ← wizard isi profile.yaml & screening.yaml
 ├─ tailor.py            ← laporan keyword gap iklan vs CV (saran saja)
 ├─ followup.py          ← pengingat follow-up lamaran + template
+├─ outcomes.py          ← kabar setelah melamar & tingkat balasan
 ├─ notify.py            ← (opsional) ringkasan harian ke Telegram
 ├─ housekeeping.py      ← (opsional) arsip lowongan basi & prune screenshot
 ├─ requirements-dev.txt / pyproject.toml / .github/ ← dev, lint, CI
@@ -440,11 +464,15 @@ Di `config.yaml`:
 
 ```yaml
 daily_apply_limit: 20       # maksimal lamaran terkirim per 24 jam (semua portal)
+min_apply_score: 45         # skor minimal (0-100) supaya sebuah lowongan dilamar
+linkedin_queue_limit: 3     # lamaran LinkedIn yang disiapkan per proses
 linkedin_request_delay: 20  # jeda antar request LinkedIn (detik)
 search_max_age_days: 7      # hanya lowongan yang tayang N hari terakhir; 0 = semua umur
 linkedin_easy_apply_only: true   # utamakan lowongan LinkedIn yang bisa Easy Apply
 ```
 
+- `min_apply_score` dan `linkedin_queue_limit` bisa diubah di Pengaturan > Pencarian dan batas, dan berlaku juga
+  untuk `jalan.bat`. `--min-score` dan `--queue N` di perintah mengalahkan nilai config.
 - `search_max_age_days` berlaku untuk LinkedIn dan JobStreet, supaya hasil tiap hari tidak
   berulang. JobStreet hanya punya pilihan 1, 3, 7, 14, dan 31 hari; dipakai yang terdekat di atasnya.
 - `linkedin_easy_apply_only` hanya permintaan ke LinkedIn dan tidak selalu dipatuhi, jadi bot
@@ -472,15 +500,28 @@ Windows Task Scheduler, jalankan sekali di PowerShell (ganti path):
 ```powershell
 $folder = "$env:USERPROFILE\autoapply"
 $action = New-ScheduledTaskAction -Execute "cmd.exe" `
-  -Argument "/c set AUTOAPPLY_NO_PAUSE=1&& \"$folder\jalan.bat\"" `
+  -Argument "/c set AUTOAPPLY_NO_PAUSE=1&& `"$folder\jalan.bat`"" `
   -WorkingDirectory $folder
 $trigger = New-ScheduledTaskTrigger -Daily -At 9am
 Register-ScheduledTask -TaskName "AutoApplyHarian" -Action $action -Trigger $trigger -Force
 ```
 
-Syaratnya: laptop menyala jam 9 dan Chrome bot sudah terbuka + login.
+Syaratnya: komputer menyala dan tidak sleep dari jam 9 sampai prosesnya selesai, kamu masih login ke
+Windows (layar boleh terkunci), dan Chrome bot sudah terbuka + login JobStreet dan LinkedIn.
 `AUTOAPPLY_NO_PAUSE=1` membuat `jalan.bat` tidak berhenti di `pause` saat
 dijalankan otomatis oleh Task Scheduler.
+
+### Di VPS
+
+Pakai VPS **Windows** dengan layar desktop (Remote Desktop), karena bot butuh jendela Chrome sungguhan.
+Langkahnya sama seperti di laptop: bagian 1 sampai 8, lalu jadwal di atas. Yang berbeda:
+
+- Selesai mengatur, **tutup jendela Remote Desktop saja, jangan Sign out**. Sign out menutup Chrome bot.
+- Setelah VPS restart, masuk lagi lalu buka Chrome bot dengan `start-chrome.bat`.
+- JobStreet dan LinkedIn bisa lebih sering meminta verifikasi, karena login datang dari alamat IP pusat data.
+- CV, data pribadi, dan sesi login akunmu tersimpan di VPS itu. Pakai password kuat dan penyedia tepercaya.
+
+Cara VPS ini belum diuji oleh proyek ini. Coba dulu dengan `daily_apply_limit` kecil dan periksa hasilnya.
 
 ---
 
@@ -743,7 +784,7 @@ Semua dijalankan dari folder `autoapply`, pakai `.venv\Scripts\python.exe`.
 # JobStreet
 .venv\Scripts\python.exe jobstreet_cdp.py --pages 2
 .venv\Scripts\python.exe jobstreet_detail.py --limit 60
-.venv\Scripts\python.exe batch_apply.py --min-score 45 --min-gap 90 --max-gap 240
+.venv\Scripts\python.exe batch_apply.py --min-gap 90 --max-gap 240
 .venv\Scripts\python.exe batch_apply.py --dry-run             # lihat antrean tanpa submit
 .venv\Scripts\python.exe batch_apply.py --retry-failed        # coba ulang yang gagal teknis
 .venv\Scripts\python.exe batch_apply.py --retry-review        # coba ulang needs_review
@@ -753,8 +794,8 @@ Semua dijalankan dari folder `autoapply`, pakai `.venv\Scripts\python.exe`.
 # LinkedIn
 .venv\Scripts\python.exe discover.py -p linkedin
 .venv\Scripts\python.exe enrich.py --limit 40
-.venv\Scripts\python.exe apply_linkedin.py --probe 15 --min-score 45
-.venv\Scripts\python.exe apply_linkedin.py --queue 3 --min-score 45
+.venv\Scripts\python.exe apply_linkedin.py --probe 15
+.venv\Scripts\python.exe apply_linkedin.py --queue
 .venv\Scripts\python.exe apply_linkedin.py --list
 .venv\Scripts\python.exe apply_linkedin.py --approve <JOB_ID>
 .venv\Scripts\python.exe apply_linkedin.py --approve-many <ID1>,<ID2>

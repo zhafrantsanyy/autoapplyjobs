@@ -77,13 +77,14 @@ def main() -> None:
     rows = tracker.fetch_rows(conn)
 
     values = [tracker.HEADERS]
-    for i, (portal, job_id, at, cv, result, title, company, loc, url, score) in enumerate(rows, 1):
+    for i, row in enumerate(rows, 1):
+        portal, _job_id, at, cv, result, title, company, loc, url, score = row[:10]
         link = tracker.hyperlink_formula(url or "")
         values.append([
             i, tracker.wkt(at), tracker.safe_text(portal), tracker.safe_text(company),
             tracker.safe_text(title), tracker.safe_text(loc), tracker.safe_text(score), tracker.safe_text(cv),
             tracker.safe_text(tracker.TAMPIL.get(result, result)),
-            tracker.safe_text(tracker.TAHAP.get(result, "-")), link, "",
+            tracker.safe_text(tracker.tahap(row)), link, "",
         ])
 
     need_rows = len(values) + 50

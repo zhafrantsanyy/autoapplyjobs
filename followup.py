@@ -15,27 +15,45 @@ import re
 from datetime import datetime, timezone
 
 import core
+import outcomes
 
 MIN_DAYS_FLOOR = 5
 
 
+def _age_days(iso, now: datetime) -> int | None:
+    try:
+        dt = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return (now - (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc))).days
+
+
+def waiting(conn) -> list[dict]:
+    """Lamaran terkirim yang belum ada kabar dan belum di-follow up sampai batasnya."""
+    return [dict(r) for r in conn.execute(
+        "SELECT a.portal, a.job_id, MAX(a.applied_at) AS applied_at, j.title, j.company, j.url,"
+        " COALESCE(o.followups, 0) AS followups, o.followed_at"
+        " FROM applications a LEFT JOIN jobs j ON j.portal=a.portal AND j.job_id=a.job_id"
+        " LEFT JOIN outcomes o ON o.portal=a.portal AND o.job_id=a.job_id"
+        f" WHERE a.result='submitted' AND {outcomes.NO_REPLY_SQL} AND COALESCE(o.followups, 0) < ?"
+        " GROUP BY a.portal, a.job_id", (outcomes.MAX_FOLLOWUPS,))]
+
+
 def due_followups(rows, days: int = 7, now: datetime | None = None) -> list[dict]:
     """Filter baris applications (portal, job_id, applied_at, title, company, url)
-    yang berstatus submitted dan umurnya >= days."""
+    yang berstatus submitted dan umurnya >= days. Yang sudah di-follow up (followed_at)
+    muncul lagi setelah `days` hari sejak follow up itu."""
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
     out: list[dict] = []
     for r in rows:
         applied = r[2] if not isinstance(r, dict) else r.get("applied_at")
-        try:
-            dt = datetime.fromisoformat(str(applied).replace("Z", "+00:00"))
-            if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=timezone.utc)
-        except (TypeError, ValueError):
+        age_days = _age_days(applied, now)
+        if age_days is None:
             continue
-        age_days = (now - dt).days
-        if age_days >= days:
+        followed = _age_days(r.get("followed_at"), now) if isinstance(r, dict) else None
+        if age_days >= days and (followed is None or followed >= days):
             if isinstance(r, dict):
                 item = dict(r)
             else:
@@ -85,12 +103,7 @@ def main() -> int:
         ap.error("--limit harus >= 1")
     days = max(MIN_DAYS_FLOOR, args.days)
     conn = core.connect()
-    rows = conn.execute(
-        "SELECT a.portal, a.job_id, a.applied_at, j.title, j.company, j.url"
-        " FROM applications a LEFT JOIN jobs j ON j.portal=a.portal AND j.job_id=a.job_id"
-        " WHERE a.result='submitted' ORDER BY a.applied_at"
-    ).fetchall()
-    due = due_followups(rows, days=days)[: args.limit]
+    due = due_followups(waiting(conn), days=days)[: args.limit]
     conn.close()
     if not due:
         print(f"Belum ada lamaran terkirim yang berumur >= {days} hari.")

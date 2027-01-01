@@ -2,7 +2,7 @@
 """Batch apply JobStreet untuk semua lowongan yang match CV.
 
 Aturan:
-- hanya status='scored', punya cv_id, skor >= --min-score (default 60)
+- hanya status='scored', punya cv_id, skor >= --min-score (default: min_apply_score di config.yaml)
 - tidak mengulang lowongan yang sudah diproses (ada di tabel applications);
   pakai --retry-failed untuk mencoba ulang yang gagal karena error teknis
 - batas harian dari config.yaml (daily_apply_limit, dihitung 24 jam, semua portal)
@@ -72,7 +72,8 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--limit", type=int, default=None,
                     help="maksimal per run; default = sisa kuota harian dari config")
-    ap.add_argument("--min-score", type=float, default=60)
+    ap.add_argument("--min-score", type=float, default=None,
+                    help="default: min_apply_score di config.yaml")
     ap.add_argument("--min-gap", type=int, default=45)
     ap.add_argument("--max-gap", type=int, default=120)
     ap.add_argument("--dry-run", action="store_true")
@@ -88,6 +89,7 @@ def main() -> int:
         ap.error("--min-gap harus >= 0 dan tidak lebih besar dari --max-gap")
 
     cfg = core.load_config()
+    min_score = core.min_score(cfg) if args.min_score is None else args.min_score
     screen = core.load_screen()
     profile = core.load_profile()
     # --dry-run hanya mengisi formulir tanpa submit, jadi boleh melihat antrean
@@ -105,7 +107,7 @@ def main() -> int:
     rows = conn.execute(
         "SELECT * FROM jobs WHERE portal='jobstreet' AND status='scored' AND cv_id IS NOT NULL"
         " AND score >= ? ORDER BY score DESC",
-        (args.min_score,),
+        (min_score,),
     ).fetchall()
     queue = [r for r in rows
              if not already_applied(conn, r["job_id"], args.retry_failed, args.retry_review)]

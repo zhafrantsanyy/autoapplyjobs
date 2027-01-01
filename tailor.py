@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import re
+from collections import Counter
 
 import core
 import cv_index
@@ -61,6 +62,55 @@ def analyze(job_text: str, cv_text: str, limit: int = 20) -> dict:
         "questions": questions,
         "note": "Saran saja — jangan menambah skill/pengalaman yang tidak benar-benar Anda punya.",
     }
+
+
+class SkillMatcher:
+    """Skill di iklan vs CV. Istilahnya dari kamus bot + skill di profil pengguna."""
+
+    def __init__(self, profile_skills):
+        self.terms: dict[str, tuple[str, ...]] = {}
+        self.profile: set[str] = set()
+        seen: dict[str, str] = {}
+        for own, source in ((True, profile_skills or []), (False, cv_index.SKILL_VOCAB)):
+            for raw in source:
+                term = str(raw or "").strip()
+                if not core.norm(term) or term.lower() in STOP_TERMS:
+                    continue
+                key = score._canonical_term(term)
+                if key not in seen:        # sinonim (ga4/google analytics) cukup sekali
+                    seen[key] = term
+                    self.terms[term] = tuple(f" {core.norm(v)} " for v in score.term_variants(term))
+                    if own:
+                        self.profile.add(term)
+
+    def find(self, text: str) -> set[str]:
+        padded = f" {core.norm(text)} "
+        return {t for t, variants in self.terms.items() if any(v in padded for v in variants)}
+
+    def compare(self, job_text: str, cv_text: str) -> dict[str, list[str]]:
+        """matched: ada di CV. unwritten: ada di profil tapi tidak di CV. missing: tidak di keduanya."""
+        wanted, have = self.find(job_text), self.find(cv_text)
+        return {"matched": sorted(wanted & have), "unwritten": sorted((wanted - have) & self.profile),
+                "missing": sorted(wanted - have - self.profile)}
+
+
+def cv_gaps(conn, profile: dict, min_score: float, limit: int = 50, top: int = 8) -> list[dict]:
+    """Per CV: skill yang paling sering diminta lowongan yang cocok dengan CV itu."""
+    matcher = SkillMatcher(profile.get("skills"))
+    out = []
+    for cv in conn.execute("SELECT cv_key, text FROM cvs ORDER BY cv_key").fetchall():
+        jobs = conn.execute(
+            "SELECT * FROM jobs WHERE cv_id=? AND status IN ('scored','applied') AND score >= ?"
+            " AND COALESCE(description, snippet, '') != '' ORDER BY score DESC LIMIT ?",
+            (cv["cv_key"], min_score, limit)).fetchall()
+        counts = {k: Counter() for k in ("matched", "unwritten", "missing")}
+        for job in jobs:
+            for k, terms in matcher.compare(score.job_text(dict(job)), cv["text"] or "").items():
+                counts[k].update(terms)
+        out.append({"cv": cv["cv_key"], "jobs": len(jobs), **{
+            k: [{"term": t, "n": n} for t, n in sorted(c.items(), key=lambda x: (-x[1], x[0]))[:top]]
+            for k, c in counts.items()}})
+    return out
 
 
 def render_report(title: str, company: str, res: dict) -> str:

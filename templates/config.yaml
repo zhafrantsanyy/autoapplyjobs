@@ -33,6 +33,8 @@ exclude_title:               # dibuang saat pencarian (batas kata, bukan substri
 # Batas lamaran otomatis per 24 jam (proteksi akun; dihitung semua portal).
 # Mulai kecil (15-20). 0 = tidak boleh melamar sama sekali.
 daily_apply_limit: 20
+min_apply_score: 45          # skor minimal (0-100) supaya sebuah lowongan dilamar
+linkedin_queue_limit: 3      # lamaran LinkedIn yang disiapkan per proses; tetap kamu yang mengirim
 
 # Bantuan AI (opsional, memakai akun AI milikmu). Atur dari dashboard: Pengaturan > AI.
 # Key-nya disimpan terpisah di secrets/, bukan di file ini.

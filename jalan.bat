@@ -71,7 +71,7 @@ echo === 8. Lamar otomatis di JobStreet (maks sesuai kuota harian) ===
 set STEP=8-batch_apply
 if defined JS_GAGAL echo Dilewati karena langkah %JS_GAGAL% gagal.
 if not defined JS_GAGAL (
-  "%PY%" batch_apply.py --min-score 45 --min-gap 90 --max-gap 240 || set "JS_GAGAL=8-batch_apply"
+  "%PY%" batch_apply.py --min-gap 90 --max-gap 240 || set "JS_GAGAL=8-batch_apply"
 )
 
 echo.
@@ -79,7 +79,7 @@ echo === 9. Periksa lowongan LinkedIn yang bisa Easy Apply ===
 set STEP=9-linkedin_probe
 if defined LI_GAGAL echo Dilewati karena langkah %LI_GAGAL% gagal.
 if not defined LI_GAGAL (
-  "%PY%" apply_linkedin.py --probe 15 --min-score 45 || set "LI_GAGAL=9-linkedin_probe"
+  "%PY%" apply_linkedin.py --probe 15 || set "LI_GAGAL=9-linkedin_probe"
 )
 
 echo.
@@ -87,7 +87,7 @@ echo === 10. Siapkan Easy Apply sampai halaman Review (belum dikirim) ===
 set STEP=10-linkedin_queue
 if defined LI_GAGAL echo Dilewati karena langkah %LI_GAGAL% gagal.
 if not defined LI_GAGAL (
-  "%PY%" apply_linkedin.py --queue 3 --min-score 45 || set "LI_GAGAL=10-linkedin_queue"
+  "%PY%" apply_linkedin.py --queue || set "LI_GAGAL=10-linkedin_queue"
 )
 
 echo.

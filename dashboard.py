@@ -193,6 +193,11 @@ class Handler(BaseHTTPRequestHandler):
                 rows = (data.actions(conn) if kind == "actions" else
                         data.followups(conn) if kind == "followup" else data.applications(conn, kind))
                 return self._json({"rows": rows})
+            if path == "/api/outcomes":
+                return self._json(data.outcomes.stats(conn))
+            if path == "/api/cv/gaps":
+                return self._json({"rows": data.tailor.cv_gaps(conn, core.load_profile(),
+                                                               core.min_score(core.load_config()))})
             if path == "/api/shot":
                 row = conn.execute("SELECT evidence FROM applications WHERE id=?",
                                    (_int(q.get("id")),)).fetchone()
@@ -305,7 +310,9 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"message": "Aturan ditambahkan"})
 
     def _job(self, body: dict) -> None:
-        if self.server.runner.current_step() in APPLYING:
+        # kabar dari perusahaan tidak menyentuh antrean, jadi boleh dicatat kapan saja
+        note = str(body.get("action") or "") in (*data.OUTCOME_ACTIONS, *data.FOLLOWUP_ACTIONS)
+        if not note and self.server.runner.current_step() in APPLYING:
             raise ApiError(409, "Bot sedang mengolah antrean lamaran. Tunggu selesai atau hentikan dulu.")
         conn = core.connect()
         try:

@@ -47,7 +47,8 @@ TEMPLATE_DIR = APP_DIR / "templates"
 USER_FILES = ("profile.yaml", "screening.yaml", "config.yaml")
 
 DEFAULT_DAILY_LIMIT = 10
-MIN_SCORE = 45              # skor minimal untuk dilamar (dashboard & jalan.bat)
+DEFAULT_MIN_SCORE = 45
+DEFAULT_LINKEDIN_QUEUE = 3
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -97,6 +98,16 @@ CREATE TABLE IF NOT EXISTS cvs (
     chars     INTEGER,
     text      TEXT,
     indexed_at TEXT
+);
+CREATE TABLE IF NOT EXISTS outcomes (
+    portal       TEXT NOT NULL,
+    job_id       TEXT NOT NULL,
+    replied_at   TEXT,
+    interview_at TEXT,
+    rejected_at  TEXT,
+    followups    INTEGER NOT NULL DEFAULT 0,
+    followed_at  TEXT,
+    PRIMARY KEY (portal, job_id)
 );
 """
 
@@ -456,6 +467,24 @@ def daily_cap(cfg: dict) -> int:
         return max(0, int(float(raw)))
     except (TypeError, ValueError):
         return DEFAULT_DAILY_LIMIT
+
+
+def min_score(cfg: dict) -> float:
+    """Skor minimal untuk dilamar (config.yaml: min_apply_score)."""
+    raw = (cfg or {}).get("min_apply_score")
+    try:
+        return DEFAULT_MIN_SCORE if raw is None else min(100, max(0, float(raw)))
+    except (TypeError, ValueError):
+        return DEFAULT_MIN_SCORE
+
+
+def linkedin_queue_limit(cfg: dict) -> int:
+    """Jumlah lamaran LinkedIn yang disiapkan per proses (config.yaml: linkedin_queue_limit)."""
+    raw = (cfg or {}).get("linkedin_queue_limit")
+    try:
+        return DEFAULT_LINKEDIN_QUEUE if raw is None else max(0, int(float(raw)))
+    except (TypeError, ValueError):
+        return DEFAULT_LINKEDIN_QUEUE
 
 
 def submitted_last_24h(conn: sqlite3.Connection, portal: str | None = None) -> int:
@@ -838,7 +867,8 @@ def validate_setup_details(profile: dict | None, screen: dict | None,
     if cfg is not None:
         cfg = cfg or {}
         for key in ("max_pages", "max_pages_linkedin", "jobstreet_pages", "daily_apply_limit",
-                    "linkedin_request_delay", "search_max_age_days"):
+                    "linkedin_request_delay", "search_max_age_days", "min_apply_score",
+                    "linkedin_queue_limit"):
             if key in cfg and cfg[key] is not None:
                 try:
                     if float(cfg[key]) < 0:

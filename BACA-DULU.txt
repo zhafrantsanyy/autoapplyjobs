@@ -1,3 +1,10 @@
+PILIH DULU CARA PAKAINYA:
+- Manual: pakai laptop/PC pribadi. Klik "Cari dan lamar" saat mau melamar. Komputer harus
+  menyala dan tidak sleep sampai prosesnya selesai.
+- Otomatis setiap hari: butuh komputer yang menyala terus atau VPS Windows, dengan Chrome
+  bot tetap terbuka dan login. Cara memasang jadwalnya ada di README.md bagian 11.
+  Lamaran LinkedIn, pertanyaan baru, dan login ulang tetap butuh kamu.
+
 CARA TERMUDAH: setup.bat (sekali saja), lalu double-click dashboard.bat.
 Isi profil, unggah CV, buka Chrome, jalankan bot, dan pantau lamaran dari browser.
 

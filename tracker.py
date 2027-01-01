@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
+import outcomes
 from core import connect
 
 WIB = timezone(timedelta(hours=7))
@@ -85,12 +86,23 @@ def fetch_rows(conn=None):
     marks = ",".join("?" for _ in TRACKED_RESULTS)
     return conn.execute(
         "SELECT a.portal, a.job_id, a.applied_at, a.cv_path, a.result, j.title, j.company,"
-        "       j.location, j.url, j.score"
+        "       j.location, j.url, j.score, o.replied_at, o.interview_at, o.rejected_at, o.followups"
         " FROM applications a LEFT JOIN jobs j ON j.portal=a.portal AND j.job_id=a.job_id"
+        " LEFT JOIN outcomes o ON o.portal=a.portal AND o.job_id=a.job_id"
         f" WHERE a.result IN ({marks})"
         " ORDER BY a.applied_at DESC, j.score DESC",
         TRACKED_RESULTS,
     ).fetchall()
+
+
+def tahap(row) -> str:
+    """Isi kolom Tahap: kabar dari perusahaan kalau lamarannya sudah terkirim."""
+    if row["result"] == "submitted":
+        if stage := outcomes.current(row):
+            return outcomes.STAGES[stage]
+        if row["followups"]:
+            return "Sudah di-follow up"
+    return TAHAP.get(row["result"], "-")
 
 
 def summary_counts(rows) -> dict[str, int]:
