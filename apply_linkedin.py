@@ -45,6 +45,14 @@ EASY_APPLY_SELECTORS = (
 EASY_APPLY_LABELS = ("easy apply", "linkedin apply", "mudah melamar", "lamar mudah", "einfach bewerben")
 
 
+_SESSION_URLS = ("/login", "authwall", "/checkpoint", "/uas/login")
+
+
+def session_lost(url: str) -> bool:
+    """LinkedIn mengalihkan ke halaman login atau verifikasi keamanan."""
+    return any(k in (url or "").lower() for k in _SESSION_URLS)
+
+
 def _my_email() -> str:
     """Email pelamar dari profile.yaml (dipakai untuk dropdown email LinkedIn)."""
     try:
@@ -82,6 +90,8 @@ JS_INFO = """
   };
   const vis = (e) => !!(e && (e.offsetParent !== null || (e.getClientRects && e.getClientRects().length)));
   const isReq = (el) => !!(el && (el.required || el.getAttribute("aria-required") === "true"));
+  // sebagian formulir hanya menandai wajib lewat teks label ("Kota *", "Required")
+  const marked = (t) => /\\*\\s*$|\\b(required|wajib)\\b/i.test(t || "");
   const bodyText = roots.map((r) => (r.body ? r.body.innerText : (r.textContent || ""))).join(" ");
   const labelFor = (id) => clean((qsa("label").find((x) => x.htmlFor === id) || {}).innerText || "");
   const fieldSel = "input[type=text], input[type=email], input[type=number], input[type=tel], textarea";
@@ -91,7 +101,7 @@ JS_INFO = """
     checked: r.checked, required: isReq(r),
   }));
   const selects = qsa("select").filter(vis).map((s) => ({
-    id: s.id, value: s.value, required: isReq(s), label: labelFor(s.id),
+    id: s.id, value: s.value, required: isReq(s) || marked(labelFor(s.id)), label: labelFor(s.id),
     options: [...s.options].map((o) => o.text).slice(0, 50),
   }));
   const blanks = qsa(fieldSel)
@@ -114,9 +124,9 @@ JS_INFO = """
   const texts = qsa(fieldSel).filter(vis).map((i) => ({
     id: i.id, tag: i.tagName, numeric: i.type === "number",
     aria: i.getAttribute("aria-label") || i.getAttribute("placeholder") || labelFor(i.id),
-    value: (i.value || ""), required: isReq(i),
+    value: (i.value || ""), required: isReq(i) || marked(labelFor(i.id)) || marked(i.getAttribute("aria-label")),
   }));
-  const groups = {};
+  const groups = {}, groupReq = {};
   qsa("input[type=radio]").filter(vis).forEach((r) => {
     const fs = r.closest("fieldset");
     const legend = fs ? clean((fs.querySelector("legend") || {}).innerText || "") : "";
@@ -125,11 +135,12 @@ JS_INFO = """
     const q = legend || aria || r.name || "?";
     const t = clean((lab ? lab.innerText : "") || aria);
     (groups[q] = groups[q] || []).push({ id: r.id, text: t.slice(0, 80) });
+    if (isReq(r) || isReq(fs) || marked(legend)) groupReq[q] = true;
   });
   const headingEl = qsa("h2, h3").find(vis);
   return JSON.stringify({
     progress: prog ? prog[0] : "", radios, selects, blanks, buttons, texts,
-    groups: Object.entries(groups).map(([q, opts]) => ({ question: q, options: opts })),
+    groups: Object.entries(groups).map(([q, opts]) => ({ question: q, options: opts, required: !!groupReq[q] })),
     heading: clean((headingEl || {}).innerText || "").slice(0, 80),
   });
 })()
@@ -261,7 +272,35 @@ SYSTEM_DEFAULTS = {
 }
 
 
-def answer_selects(page, info: dict, screen: dict) -> tuple[int, list[str]]:
+class Unanswered(str):
+    """Catatan pertanyaan yang belum terjawab, plus data untuk menu Pertanyaan di dashboard."""
+
+    def __new__(cls, text: str, question: str, options=(), answer: str = "", status: str = "unresolved"):
+        self = super().__new__(cls, text)
+        self.record = {"q": question, "options": [str(o) for o in options][:30],
+                       "answer": answer, "status": status}
+        return self
+
+
+def _log_unanswered(job_id: str, notes: list[str]) -> None:
+    for n in notes:
+        if isinstance(n, Unanswered):
+            jsa._append_question_log({"ts": core.now_iso(), "job_id": job_id, "kind": "linkedin", **n.record})
+
+
+def _optional(field: dict, skipped: list[str] | None, note: str) -> bool:
+    """Kolom opsional tanpa jawaban dibiarkan kosong dan dicatat di `skipped`.
+
+    Kolom yang status wajibnya tidak diketahui dianggap wajib.
+    """
+    if skipped is None or field.get("required", True):
+        return False
+    skipped.append(note)
+    return True
+
+
+def answer_selects(page, info: dict, screen: dict,
+                   skipped: list[str] | None = None) -> tuple[int, list[str]]:
     answered, unresolved = 0, []
     my_email = _my_email()
     for sel in info.get("selects") or []:
@@ -311,11 +350,15 @@ def answer_selects(page, info: dict, screen: dict) -> tuple[int, list[str]]:
                 break
         else:
             if jsa.is_blocked(label, screen):
-                unresolved.append(f"[blocked] select: {label[:80]}")
+                note = Unanswered(f"[blocked] select: {label[:80]}", label, status="blocked")
+                if not _optional(sel, skipped, note):
+                    unresolved.append(note)
                 continue
             want = jsa.match_rule(label, screen)
             if not want:
-                unresolved.append(f"[select] {label[:80]}")
+                note = Unanswered(f"[select] {label[:80]}", label, sel.get("options") or [])
+                if not _optional(sel, skipped, note):
+                    unresolved.append(note)
                 continue
             opt = matching.choose_option(sel.get("options") or [], want)
             if opt:
@@ -325,7 +368,10 @@ def answer_selects(page, info: dict, screen: dict) -> tuple[int, list[str]]:
                 except Exception:  # noqa: BLE001
                     unresolved.append(f"[select] gagal isi: {label[:60]}")
             else:
-                unresolved.append(f"[select] opsi '{want}' tidak ada: {label[:60]}")
+                note = Unanswered(f"[select] opsi '{want}' tidak ada: {label[:60]}", label,
+                                  sel.get("options") or [], want)
+                if not _optional(sel, skipped, note):
+                    unresolved.append(note)
     return answered, unresolved
 
 
@@ -344,7 +390,8 @@ def company_brief(company: str) -> str:
         return ""
 
 
-def fill_texts(page, info: dict, screen: dict, letter: str, company: str = "") -> tuple[int, list[str]]:
+def fill_texts(page, info: dict, screen: dict, letter: str, company: str = "",
+               skipped: list[str] | None = None) -> tuple[int, list[str]]:
     """Isi input teks pendek dari aturan; textarea esai dari surat lamaran lowongan ini."""
     answered, unresolved = 0, []
     paras = [p.strip() for p in (letter or "").split("\n") if p.strip()]
@@ -359,7 +406,9 @@ def fill_texts(page, info: dict, screen: dict, letter: str, company: str = "") -
         low = aria.lower()
 
         if jsa.is_blocked(aria, screen):
-            unresolved.append(f"[blocked] {aria[:80]}")
+            note = Unanswered(f"[blocked] {aria[:80]}", aria, status="blocked")
+            if not _optional(f, skipped, note):
+                unresolved.append(note)
             continue
 
         if f.get("tag") == "TEXTAREA":
@@ -381,7 +430,9 @@ def fill_texts(page, info: dict, screen: dict, letter: str, company: str = "") -
             else:
                 body = ""
             if not body:
-                unresolved.append(f"[esai] {aria[:80]}")
+                note = Unanswered(f"[esai] {aria[:80]}", aria)
+                if not _optional(f, skipped, note):
+                    unresolved.append(note)
                 continue
             try:
                 page.locator(_id_sel("textarea", f["id"])).fill(body)
@@ -392,12 +443,16 @@ def fill_texts(page, info: dict, screen: dict, letter: str, company: str = "") -
 
         want = jsa.match_rule(aria, screen)
         if not want:
-            unresolved.append(f"[text] {aria[:80]}")
+            note = Unanswered(f"[text] {aria[:80]}", aria)
+            if not _optional(f, skipped, note):
+                unresolved.append(note)
             continue
         # kolom gaji & jumlah tahun hanya menerima angka ("10000000", "2")
         value = matching.text_answer(aria, want, numeric=bool(f.get("numeric")))
         if value is None:
-            unresolved.append(f"[text] jawaban '{want}' tidak cocok untuk: {aria[:70]}")
+            note = Unanswered(f"[text] jawaban '{want}' tidak cocok untuk: {aria[:70]}", aria, answer=want)
+            if not _optional(f, skipped, note):
+                unresolved.append(note)
             continue
         try:
             page.locator(_id_sel("input", f["id"])).fill(value)
@@ -407,28 +462,36 @@ def fill_texts(page, info: dict, screen: dict, letter: str, company: str = "") -
     return answered, unresolved
 
 
-def answer_groups(page, info: dict, screen: dict) -> tuple[int, list[str]]:
+def answer_groups(page, info: dict, screen: dict,
+                  skipped: list[str] | None = None) -> tuple[int, list[str]]:
     """Radio group (English skill, WFO, dsb). Diisi hanya kalau ada aturannya."""
     answered, unresolved = 0, []
     for g in info.get("groups") or []:
         q = g.get("question") or ""
         opts = g.get("options") or []
+        labels = [o.get("text") or "" for o in opts]
         if not q or q == "?":
             continue
         # grup pemilihan CV, bukan pertanyaan screening
         if q.lower().endswith((".pdf", ".docx", ".doc")) or q.lower() in ("resume", "cv", "résumé"):
             continue
         if jsa.is_blocked(q, screen):
-            unresolved.append(f"[blocked] radio: {q[:80]}")
+            note = Unanswered(f"[blocked] radio: {q[:80]}", q, status="blocked")
+            if not _optional(g, skipped, note):
+                unresolved.append(note)
             continue
         want = jsa.match_rule(q, screen)
         if not want:
-            unresolved.append(f"[radio] {q[:80]}")
+            note = Unanswered(f"[radio] {q[:80]}", q, labels)
+            if not _optional(g, skipped, note):
+                unresolved.append(note)
             continue
-        choice = matching.choose_option([o.get("text") or "" for o in opts], want)
+        choice = matching.choose_option(labels, want)
         hit = next((o for o in opts if (o.get("text") or "") == choice), None) if choice else None
         if not hit:
-            unresolved.append(f"[radio] opsi '{want}' tidak ada: {q[:60]}")
+            note = Unanswered(f"[radio] opsi '{want}' tidak ada: {q[:60]}", q, labels, want)
+            if not _optional(g, skipped, note):
+                unresolved.append(note)
             continue
         try:
             ok = False
@@ -467,12 +530,22 @@ def prepare(page, cv_key: str, screen: dict, letter: str = "", company: str = ""
     steps = []
     prev_sig = None
     stalls = 0
+    skipped: list[str] = []       # kolom opsional yang dikosongkan di halaman terakhir
+    left_blank: list[str] = []    # seluruhnya, untuk ditampilkan sebelum disetujui
+
+    def blocked_page(info: dict) -> dict:
+        # halaman tidak mau maju padahal ada kolom yang dikosongkan: kemungkinan
+        # sebenarnya wajib, jadi tanyakan ke pengguna, bukan dicatat gagal teknis
+        if skipped:
+            return {"result": "needs_review", "steps": steps, "unresolved": list(skipped), "info": info}
+        return {"result": "stuck", "steps": steps, "info": info}
+
     for _ in range(max_steps):
         info = page_info(page)
         steps.append(info.get("progress") or "?")
         # halaman Review hanya final bila tidak ada field wajib yang kosong
         if _is_review(info) and not info.get("blanks"):
-            return {"result": "at_review", "steps": steps, "info": info}
+            return {"result": "at_review", "steps": steps, "info": info, "left_blank": left_blank}
         # deteksi halaman yang tidak berubah setelah klik Next/Review (validasi macet)
         sig = (
             info.get("progress") or "", info.get("heading") or "",
@@ -483,7 +556,7 @@ def prepare(page, cv_key: str, screen: dict, letter: str = "", company: str = ""
         stalls = stalls + 1 if sig == prev_sig else 0
         prev_sig = sig
         if stalls >= 2:
-            return {"result": "stuck", "steps": steps, "info": info}
+            return blocked_page(info)
 
         resume_unresolved = ""
         if any((r.get("aria") or "").lower().endswith((".pdf", ".docx", ".doc"))
@@ -493,9 +566,11 @@ def prepare(page, cv_key: str, screen: dict, letter: str = "", company: str = ""
             if jsa.resume_failed(rres):
                 resume_unresolved = f"[resume] {rres}"
 
-        ans_s, unresolved = answer_selects(page, info, screen)
-        ans_t, unresolved_t = fill_texts(page, info, screen, letter, company)
-        ans_g, unresolved_g = answer_groups(page, info, screen)
+        skipped = []
+        ans_s, unresolved = answer_selects(page, info, screen, skipped)
+        ans_t, unresolved_t = fill_texts(page, info, screen, letter, company, skipped)
+        ans_g, unresolved_g = answer_groups(page, info, screen, skipped)
+        left_blank += [s for s in skipped if s not in left_blank]
         base_unresolved = ([resume_unresolved] if resume_unresolved else []) + unresolved + unresolved_t + unresolved_g
 
         # cek ulang setelah pengisian: snapshot `info` sudah usang untuk field kosong
@@ -513,11 +588,11 @@ def prepare(page, cv_key: str, screen: dict, letter: str = "", company: str = ""
             return {"result": "needs_review", "steps": steps,
                     "unresolved": [f"field kosong: {b}" for b in fresh_blanks], "info": fresh}
         if _is_review(fresh):
-            return {"result": "at_review", "steps": steps, "info": fresh}
+            return {"result": "at_review", "steps": steps, "info": fresh, "left_blank": left_blank}
 
         if not click_any(page, ("button:has-text('Review')", "button:has-text('Next')",
                                 "button[aria-label*='Continue to next']"), wait=3500):
-            return {"result": "stuck", "steps": steps, "info": info}
+            return blocked_page(info)
     return {"result": "too_many_steps", "steps": steps}
 
 
@@ -536,7 +611,7 @@ def cmd_probe(browser, conn: sqlite3.Connection, limit: int, min_score: float) -
             page = core.open_tab(browser)
             open_job(page, row["job_id"])
             url = page.url or ""
-            if "/login" in url or "authwall" in url or "/checkpoint" in url:
+            if session_lost(url):
                 print("sesi LinkedIn tidak login — login dulu di Chrome bot, probe dibatalkan")
                 return 2
             has_easy = has_easy_apply(page)
@@ -605,8 +680,7 @@ def cmd_queue(browser, conn: sqlite3.Connection, limit: int, min_score: float,
         try:
             page = core.open_tab(browser)
             open_job(page, row["job_id"])
-            low_url = (page.url or "").lower()
-            if any(k in low_url for k in ("/login", "authwall", "/checkpoint", "/uas/login")):
+            if session_lost(page.url):
                 print("sesi LinkedIn tidak login — login dulu di Chrome bot, queue dibatalkan")
                 return 2
             if not start_easy_apply(page):
@@ -621,6 +695,9 @@ def cmd_queue(browser, conn: sqlite3.Connection, limit: int, min_score: float,
             print(f"- {title}: {res['result']} {res.get('steps')}")
             for u in (res.get("unresolved") or [])[:5]:
                 print("    ?", u[:100])
+            _log_unanswered(row["job_id"], res.get("unresolved") or [])
+            for u in res.get("left_blank") or []:
+                print("    dikosongkan (opsional):", u[:100])
 
             evidence = shot(page, f"li-{res['result']}-{row['job_id']}")
             core.clear_results(conn, "linkedin", row["job_id"])
@@ -687,6 +764,35 @@ def _downgrade_queued(conn: sqlite3.Connection, job_id: str) -> None:
     conn.commit()
 
 
+SUBMIT_SELECTORS = (
+    "button:has-text('Submit application')",
+    "button:has-text('Kirim lamaran')",
+    "button[aria-label*='Submit application']",
+    "button:text-is('Submit')",
+    "button:text-is('Kirim')",
+)
+
+
+def find_submit(page):
+    """Tombol Submit yang terlihat & aktif di dialog Easy Apply, atau None."""
+    for sel in SUBMIT_SELECTORS:
+        try:
+            loc = page.locator(sel)
+            for i in range(min(loc.count(), 4)):
+                if loc.nth(i).is_visible() and loc.nth(i).is_enabled():
+                    return loc.nth(i)
+        except Exception:  # noqa: BLE001
+            continue
+    return None
+
+
+def _close(page) -> None:
+    try:
+        page.close()
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def cmd_approve(browser, conn: sqlite3.Connection, job_id: str, cfg: dict | None = None) -> int:
     if core.has_submitted_or_unconfirmed(conn, "linkedin", job_id):
         print(f"STOP: lowongan {job_id} sudah pernah terkirim / belum terkonfirmasi (ada di applications)")
@@ -730,53 +836,55 @@ def cmd_approve(browser, conn: sqlite3.Connection, job_id: str, cfg: dict | None
               f"jalankan --queue lagi")
         _downgrade_queued(conn, job_id)
         return 1
-    before, url_before = jsa.sent_messages(jsa.visible_text(page)), page.url or ""
+    btn = find_submit(page)
     try:
-        if not click_any(page, ("button:has-text('Submit application')",
-                                "button:has-text('Kirim lamaran')",
-                                "button[aria-label*='Submit application']",
-                                "button:text-is('Submit')",
-                                "button:text-is('Kirim')"), wait=6000):
-            print("tombol Submit tidak bisa diklik — antrean di-reset ke needs_review")
-            _downgrade_queued(conn, job_id)
-            return 1
-        after_url = (page.url or "").lower()
-        if any(k in after_url for k in ("/login", "authwall", "/checkpoint", "/uas/login")):
-            _downgrade_queued(conn, job_id)
-            print("sesi login habis saat submit — antrean di-reset ke needs_review, login ulang lalu --queue")
-            return 1
-        # butuh bukti positif ("Application sent"); dialog yang hilang saja belum cukup
-        try:
-            sent = jsa.wait_until_sent(page, before, url_before, tries=5) and not _is_review(page_info(page))
-        except Exception:  # noqa: BLE001
-            sent = False   # tidak bisa verifikasi → jangan klaim sukses
-        evidence = shot(page, f"li-done-{job_id}")
-        result = "submitted" if sent else "submit_unconfirmed"
-        if not sent:
-            print(f"setelah klik Submit: {core.clean(jsa.visible_text(page))[:200]}")
-            print("cek di LinkedIn > My Jobs > Applied apakah lamaran ini sudah masuk")
-        prev = conn.execute(
-            "SELECT cv_path, cover_letter FROM applications WHERE portal='linkedin' AND job_id=?"
-            " ORDER BY id DESC LIMIT 1", (job_id,),
-        ).fetchone()
-        cv = prev["cv_path"] if prev else ""
-        cl = prev["cover_letter"] if prev else ""
-        core.clear_results(conn, "linkedin", job_id)
-        core.record_application(conn, "linkedin", job_id, cv, cl, result, evidence)
-        if result == "submitted":
-            conn.execute("UPDATE jobs SET status='applied' WHERE portal='linkedin' AND job_id=?", (job_id,))
-        conn.commit()
-        print(f"{result} | bukti: {evidence}")
-        return 0 if result == "submitted" else 1
+        before, url_before = jsa.sent_messages(jsa.visible_text(page)), page.url or ""
+        if btn is None:
+            raise RuntimeError("tombol Submit tidak ditemukan")
+        btn.click(timeout=8000, trial=True)      # cek bisa diklik, tanpa mengklik
     except Exception as exc:  # noqa: BLE001
-        print(f"gagal approve {job_id}: {str(exc)[:100]} — antrean di-reset ke needs_review")
+        print(f"tombol Submit tidak bisa diklik ({str(exc)[:60]}), antrean di-reset ke needs_review")
         _downgrade_queued(conn, job_id)
+        _close(page)
         return 1
-    finally:
-        try:
-            page.close()
-        except Exception:  # noqa: BLE001
-            pass
+
+    # Mulai dari klik, apa pun yang terjadi tidak boleh kembali ke needs_review:
+    # lamaran mungkin sudah terkirim, dan mencoba ulang berarti melamar dua kali.
+    sent = False
+    try:
+        btn.click(timeout=8000)
+        # butuh bukti positif ("Application sent"); dialog yang hilang saja belum cukup
+        sent = jsa.wait_until_sent(page, before, url_before) and not _is_review(page_info(page))
+    except Exception as exc:  # noqa: BLE001
+        print(f"error setelah klik Submit: {str(exc)[:100]}")
+    result = "submitted" if sent else "submit_unconfirmed"
+    # dicatat dulu sebelum screenshot, supaya tetap tercatat kalau Chrome mati
+    prev = conn.execute(
+        "SELECT cv_path, cover_letter FROM applications WHERE portal='linkedin' AND job_id=?"
+        " ORDER BY id DESC LIMIT 1", (job_id,),
+    ).fetchone()
+    core.clear_results(conn, "linkedin", job_id)
+    core.record_application(conn, "linkedin", job_id, prev["cv_path"] if prev else "",
+                            prev["cover_letter"] if prev else "", result, "")
+    if sent:
+        conn.execute("UPDATE jobs SET status='applied' WHERE portal='linkedin' AND job_id=?", (job_id,))
+    conn.commit()
+
+    evidence = shot(page, f"li-done-{job_id}")
+    if evidence:
+        conn.execute("UPDATE applications SET evidence=? WHERE portal='linkedin' AND job_id=? AND result=?",
+                     (evidence, job_id, result))
+        conn.commit()
+    if not sent:
+        print(f"setelah klik Submit: {core.clean(jsa.visible_text(page))[:200]}")
+        print("cek di LinkedIn > My Jobs > Applied apakah lamaran ini sudah masuk")
+    print(f"{result} | bukti: {evidence}")
+    if not sent and session_lost(page.url):
+        print("LinkedIn meminta login/verifikasi: selesaikan di tab yang dibiarkan terbuka")
+        core.show_tab(page)
+    else:
+        _close(page)
+    return 0 if sent else 1
 
 
 def cmd_approve_many(browser, conn: sqlite3.Connection, job_ids: list[str], cfg: dict | None = None,

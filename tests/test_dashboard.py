@@ -3,10 +3,13 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
 import re
 import shutil
+import subprocess
 import threading
 import time
+import venv
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -207,8 +210,32 @@ def test_update_rule_detects_stale_page(home):
 # ------------------------------------------------------------------ runner
 def test_pipeline_matches_jalan_bat():
     bat = (REPO / "jalan.bat").read_text(encoding="utf-8")
-    cmds = [tuple(m.split()) for m in re.findall(r'^"%PY%" (.+?)\s*$', bat, re.M)]
+    cmds = [tuple(m.split()) for m in re.findall(r'^\s*"%PY%" (.+?)\s*(?:\|\| .*)?$', bat, re.M)]
     assert cmds == [s.args for s in PIPELINE]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="jalan.bat hanya untuk Windows")
+@pytest.mark.parametrize("fail,skipped,code", [
+    ({}, set(), 0),
+    ({"jobstreet_cdp.py": 2}, {"jobstreet_detail.py", "batch_apply.py"}, 1),
+    ({"batch_apply.py": 2}, set(), 1),
+    ({"enrich.py": 1}, {"apply_linkedin.py --probe", "apply_linkedin.py --queue"}, 1),
+    ({"apply_linkedin.py --probe": 2}, {"apply_linkedin.py --queue"}, 1),
+])
+def test_jalan_bat_only_skips_the_failed_portal(tmp_path, fail, skipped, code):
+    venv.create(tmp_path / ".venv", with_pip=False)
+    (tmp_path / "jalan.bat").write_bytes((REPO / "jalan.bat").read_bytes())
+    stub = ("import sys, pathlib\nkey = pathlib.Path(sys.argv[0]).name\n"
+            "if key == 'apply_linkedin.py': key += ' ' + sys.argv[1]\n"
+            "open('log.txt', 'a').write(key + '\\n')\n"
+            f"sys.exit({fail!r}.get(key, 0))\n")
+    for s in PIPELINE:
+        (tmp_path / s.args[0]).write_text(stub, encoding="utf-8")
+    done = subprocess.run(["cmd", "/c", "jalan.bat"], cwd=tmp_path, capture_output=True, timeout=120,
+                          env={**os.environ, "AUTOAPPLY_NO_PAUSE": "1"})
+    want = [" ".join(s.args[:2]) if s.args[0] == "apply_linkedin.py" else s.args[0] for s in PIPELINE]
+    assert (tmp_path / "log.txt").read_text().splitlines() == [w for w in want if w not in skipped]
+    assert done.returncode == code
 
 
 def test_plan_search_never_applies_and_follows_portals():
@@ -245,6 +272,39 @@ def test_runner_stops_pipeline_on_failure(home):
     assert st["result"] == "failed" and not st["running"]
     assert [s["status"] for s in st["steps"]] == ["ok", "failed", "skipped"]
     assert {"halo", "rusak"} <= set(r.log()["lines"])
+
+
+def test_runner_skips_only_the_failed_portal(home):
+    ok = script(home, "a.py", "print('halo')")
+    bad = script(home, "b.py", "import sys; sys.exit(2)")
+    r = Runner()
+    r.start("tes", [Step("a", "Cari JS", bad, portal="jobstreet"), Step("b", "Cari LI", ok, portal="linkedin"),
+                    Step("c", "Nilai", ok), Step("d", "Lamar JS", ok, portal="jobstreet"),
+                    Step("e", "Siapkan LI", ok, portal="linkedin")])
+    r.join(30)
+    st = r.state()
+    assert [s["status"] for s in st["steps"]] == ["failed", "ok", "ok", "skipped", "ok"]
+    assert st["result"] == "partial"
+    r.start("tes", [Step("a", "Cari JS", bad, portal="jobstreet")])
+    r.join(20)
+    assert r.state()["result"] == "failed"
+
+
+def test_portal_steps_keep_portal_with_custom_portals():
+    _, steps = plan("full", {"portals": ["dealls", "linkedin"]})
+    assert {s.id for s in steps if not s.portal} == {"score", "rescore", "coverletter", "linkedin_list", "notify"}
+
+
+def test_search_filters_saved_even_when_missing_from_old_config(home):
+    cfg = home / "config.yaml"
+    cfg.write_text("portals:\n  - linkedin\n", encoding="utf-8")
+    now = settings.read_config()
+    assert (now["search_max_age_days"], now["linkedin_easy_apply_only"]) == (7, True)
+    settings.save_config({"search_max_age_days": "14", "linkedin_easy_apply_only": False})
+    assert core.load_config() == {"portals": ["linkedin"], "search_max_age_days": 14,
+                                  "linkedin_easy_apply_only": False}
+    with pytest.raises(settings.SettingsError):
+        settings.save_config({"search_max_age_days": "99"})
 
 
 def test_runner_exposes_progress_of_running_step(home):

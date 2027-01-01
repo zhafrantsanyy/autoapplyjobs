@@ -23,6 +23,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+import ai
 import core
 import dash_data as data
 import dash_settings as settings
@@ -173,7 +174,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/settings":
             return self._json(self._settings())
         if path == "/api/questions":
-            return self._json({"rows": data.open_questions()})
+            return self._json({"rows": data.open_questions(), "ai": ai.ready(core.load_config())})
         conn = core.connect()
         try:
             if path == "/api/overview":
@@ -215,6 +216,7 @@ class Handler(BaseHTTPRequestHandler):
         conn = core.connect()
         try:
             out["cvs"] = data.cv_files(conn)
+            out["ai"] = settings.read_ai(conn) if out["config"] else None
         finally:
             conn.close()
         out["problems"] = data.problems()
@@ -251,6 +253,9 @@ class Handler(BaseHTTPRequestHandler):
             "/api/settings/profile": lambda: self._save_profile(body),
             "/api/settings/screening": lambda: self._save(settings.save_screening, body),
             "/api/settings/config": lambda: self._save(settings.save_config, body),
+            "/api/settings/ai": lambda: self._save(settings.save_ai, body),
+            "/api/ai/forget": self._forget_key,
+            "/api/ai/suggest": lambda: self._suggest(body),
             "/api/rule": lambda: self._rule(body),
             "/api/job": lambda: self._job(body),
             "/api/run": lambda: self._run(body),
@@ -278,6 +283,19 @@ class Handler(BaseHTTPRequestHandler):
         if changed and has_cv:
             self.server.runner.start(*plan("cv_scan", {}))
         self._json({"message": "Tersimpan" if changed else "Tidak ada perubahan", "problems": data.problems()})
+
+    def _forget_key(self) -> None:
+        settings.forget_ai_keys()
+        self._json({"message": "API key dihapus dari laptop ini"})
+
+    def _suggest(self, body: dict) -> None:
+        conn = core.connect()
+        try:
+            self._json(data.suggest_answer(conn, str(body.get("question") or "")))
+        except ai.AiError as exc:
+            raise ApiError(502, str(exc)) from exc
+        finally:
+            conn.close()
 
     def _rule(self, body: dict) -> None:
         if "index" in body:

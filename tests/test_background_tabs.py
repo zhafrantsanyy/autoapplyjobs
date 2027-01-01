@@ -9,6 +9,7 @@ import time
 
 import pytest
 
+import apply_linkedin as li
 import core
 import dashboard
 
@@ -99,3 +100,22 @@ def test_open_tab_falls_back_to_new_page():
             raise RuntimeError("tidak didukung")
 
     assert core.open_tab(Browser()) == "PAGE"
+
+
+def test_linkedin_submit_works_in_minimized_window(chrome, tmp_path, monkeypatch):
+    ctx = chrome.contexts[0]
+    first = ctx.pages[0] if ctx.pages else ctx.wait_for_event("page")
+    first.context.new_cdp_session(first).send("Browser.setWindowBounds", {
+        "windowId": _window(first)["windowId"], "bounds": {"windowState": "minimized"}})
+    ctx.route("https://www.linkedin.com/**", lambda r: r.fulfill(content_type="text/html", body=(
+        "<button onclick=\"document.body.innerHTML='<h2>Application sent</h2>'\">Submit application</button>")))
+    monkeypatch.setattr(li, "OUT", tmp_path)
+    page = core.open_tab(chrome)
+    page.goto("https://www.linkedin.com/jobs/view/123456/")
+    conn = core.connect(tmp_path / "jobs.db")
+    conn.execute("INSERT INTO jobs (portal, job_id, title, status) VALUES ('linkedin','123456','T','scored')")
+    core.record_application(conn, "linkedin", "123456", "cv.pdf", "", "queued")
+    conn.commit()
+    assert li.cmd_approve(chrome, conn, "123456", cfg={"daily_apply_limit": 5}) == 0
+    assert core.processed_result(conn, "linkedin", "123456") == "submitted"
+    assert _state(first) == "minimized"

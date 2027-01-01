@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Generate cover letter per lowongan dari CV yang dipilih (cv_id).
 
-Tanpa LLM: ambil bullet CV yang paling relevan (overlap keyword + ada angka metrik),
+Bawaan tanpa AI: ambil bullet CV yang paling relevan (overlap keyword + ada angka metrik),
 susun jadi surat 3 paragraf. Bahasa bisa diatur di profile.yaml
 (`cover_letter_language: id | en`, default id) atau lewat `--lang`.
+
+Kalau "Tulis surat lamaran" diaktifkan di Pengaturan > AI, lowongan teratas ditulis AI
+(lihat ai.py); yang gagal atau tidak lolos pemeriksaan tetap memakai susunan di atas.
 
 Hasil disimpan ke out/coverletters/ dan tabel applications.
 
@@ -15,6 +18,7 @@ from __future__ import annotations
 import argparse
 import re
 
+import ai
 import core
 
 HERE = core.HERE
@@ -243,7 +247,45 @@ def compose(profile: dict, job: dict, cv_label: str, picks: list[str],
     return _compose_id(profile or {}, job or {}, cv_label, picks)
 
 
-def generate(conn, profile: dict, r, lang: str | None = None):
+def compose_ai(profile: dict, job: dict, paragraphs: list[str], lang: str) -> str:
+    """Bungkus isi surat dari AI dengan perihal, salam, dan kontak (tidak pernah dikirim ke AI)."""
+    title, who = job.get("title") or "", str(profile.get("nama") or "").strip()
+    company = job.get("company") or ""
+    if lang == "en":
+        head = [f"Subject: Application for {title} - {who}", "", f"Dear {company} Hiring Team,".replace("  ", " ")]
+        tail = ["Thank you for your time and consideration.", "", "Sincerely,"]
+    else:
+        head = [f"Perihal: Lamaran {title} - {who}", "", f"Kepada Tim Rekrutmen {company}".rstrip() + ","]
+        tail = ["Terima kasih atas waktu dan pertimbangannya.", "", "Hormat saya,"]
+    body = [line for p in paragraphs for line in ("", p)]
+    return "\n".join([*head, *body, "", *tail, who, str(profile.get("email") or ""),
+                      str(profile.get("telepon") or "")])
+
+
+_AI_MARK = re.compile(r"^- AI: (\w+)$", re.M)
+
+
+class AiWriter:
+    """Surat dari AI untuk satu kali jalan: berhenti sendiri kalau jatah habis atau key bermasalah."""
+
+    def __init__(self, conn, cfg: dict):
+        self.opt = ai.options(cfg)
+        self.on = self.opt["letters"]
+        self.left = ai.remaining(conn, "letter", self.opt["daily_limit"]) if self.on else 0
+
+    def write(self, conn, profile: dict, job: dict, cv_text: str, lang: str) -> str | None:
+        if not self.on or self.left <= 0 or not job.get("description") or (job.get("score") or 0) < core.MIN_SCORE:
+            return None
+        self.left -= 1
+        try:
+            return compose_ai(profile, job, ai.letter(conn, self.opt, profile, cv_text, job, lang), lang)
+        except ai.AiError as exc:
+            print(f"    {exc}. Memakai surat template.")
+            self.on = not exc.fatal
+            return None
+
+
+def generate(conn, profile: dict, r, lang: str | None = None, writer: AiWriter | None = None):
     """Buat & simpan surat untuk satu lowongan. Return path file, atau None (alasan dicetak)."""
     cv_key = r["cv_id"]
     if not cv_key:
@@ -253,23 +295,35 @@ def generate(conn, profile: dict, r, lang: str | None = None):
     if not row:
         print(f"  - skip {(r['title'] or '')[:40]}: CV {cv_key} tidak ada di index")
         return None
-    job_text = f"{r['title'] or ''} {r['description'] or ''} {r['snippet'] or ''}"
-    picks = relevant(row["text"] or "", job_text, 3)
-    body = compose(profile, dict(r), row["label"] or cv_key, picks, lang=lang)
-
     safe_jid = re.sub(r"[^\w.-]+", "_", str(r["job_id"]))
     OUT.mkdir(parents=True, exist_ok=True)
     fn = OUT / f"{r['portal']}-{safe_jid}.md"
+
+    job, cv_text, language = dict(r), row["text"] or "", resolve_language(profile, lang)
+    mark, body = "", None
+    if writer is not None and writer.opt["letters"]:
+        key = ai.letter_key(profile, cv_text, job, language)
+        old = _AI_MARK.search(fn.read_text(encoding="utf-8").split("\n---\n", 1)[0]) if fn.exists() else None
+        if old and old.group(1) == key:
+            return fn                  # sudah ditulis AI dan tidak ada yang berubah
+        body = writer.write(conn, profile, job, cv_text, language)
+        mark = f"- AI: {key}\n" if body else ""
+    how = "ditulis AI"
+    if body is None:
+        job_text = f"{r['title'] or ''} {r['description'] or ''} {r['snippet'] or ''}"
+        picks = relevant(cv_text, job_text, 3)
+        body = compose(profile, job, row["label"] or cv_key, picks, lang=language)
+        how = f"{len(picks)} bullet"
     fn.write_text(
         f"# {r['title']} — {r['company']}\n\n"
         f"- Portal: {r['portal']}\n- URL: {r['url']}\n- Skor: {r['score']}\n"
-        f"- CV: {cv_key}\n- Dibuat: {core.now_iso()}\n\n"
+        f"- CV: {cv_key}\n- Dibuat: {core.now_iso()}\n{mark}\n"
         f"---\n\n{body}\n",
         encoding="utf-8",
     )
     core.harden_file(fn)
     core.record_application(conn, r["portal"], r["job_id"], cv_key, str(fn), "draft", "")
-    print(f"  + {(r['title'] or '')[:44]} → {fn.name} ({len(picks)} bullet)")
+    print(f"  + {(r['title'] or '')[:44]} → {fn.name} ({how})")
     return fn
 
 
@@ -304,9 +358,10 @@ def main() -> int:
         print("Tidak ada lowongan baru yang perlu surat.")
         return 1 if args.job else 0
 
-    made = sum(1 for r in rows if generate(conn, profile, r, args.lang) is not None)
+    writer = AiWriter(conn, core.load_config())
+    made = sum(1 for r in rows if generate(conn, profile, r, args.lang, writer) is not None)
     conn.commit()
-    print(f"\n{made} cover letter dibuat di {OUT}")
+    print(f"\n{made} cover letter siap di {OUT}")
     return 0
 
 

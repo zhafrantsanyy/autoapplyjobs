@@ -141,6 +141,7 @@ autoapply/
 ├─ jobstreet_cdp.py     ← cari lowongan JobStreet
 ├─ jobstreet_detail.py  ← ambil deskripsi lowongan JobStreet
 ├─ score.py             ← nilai lowongan & pilih CV terbaik
+├─ ai.py, ai_review.py  ← (opsional) bantuan AI
 ├─ matching.py          ← cocokkan jawaban ke opsi/kolom formulir
 ├─ coverletter.py       ← buat surat lamaran per lowongan
 ├─ batch_apply.py       ← lamar otomatis di JobStreet
@@ -355,6 +356,7 @@ Double-click **`jalan.bat`**. Urutannya:
 4. `score.py --rescore` — nilai awal & pilih CV terbaik
 5. `jobstreet_detail.py` — ambil deskripsi lowongan JobStreet
 6. `score.py --rescore` — nilai ulang dengan deskripsi lengkap
+   Kalau bantuan AI aktif: `ai_review.py` menilai kecocokan (bagian 16)
 7. `coverletter.py` — buat surat lamaran
 8. `batch_apply.py` — **lamar otomatis di JobStreet** (jeda 90–240 detik)
 9. `apply_linkedin.py --probe` — cek lowongan LinkedIn yang punya tombol Easy Apply
@@ -362,9 +364,11 @@ Double-click **`jalan.bat`**. Urutannya:
 11. `apply_linkedin.py --list` — lihat daftar yang menunggu persetujuanmu
 12. `notify.py` — (opsional) kirim ringkasan ke Telegram; tanpa env hanya cetak
 
-`jalan.bat` berhenti dan memberi pesan kalau ada langkah yang gagal (mis. kena
-Cloudflare challenge atau sesi login habis). Data yang sudah tersimpan aman;
-perbaiki lalu jalankan ulang — lowongan yang sudah diproses tidak diulang.
+Kalau satu portal gagal (mis. JobStreet kena Cloudflare atau sesi login LinkedIn habis),
+langkah lain di portal itu dilewati dan portal lainnya tetap jalan; di akhir muncul
+peringatan. Kegagalan di langkah bersama (skor, surat lamaran) menghentikan semuanya.
+Data yang sudah tersimpan aman; perbaiki lalu jalankan ulang, lowongan yang sudah
+diproses tidak diulang.
 
 `batch_apply.py --dry-run` sengaja boleh dijalankan walau konfigurasi belum
 lengkap (tidak submit apa pun; hanya melihat antrean & mengisi formulir).
@@ -401,6 +405,10 @@ LinkedIn **tidak** dikirim otomatis. Bot menyiapkan sampai halaman Review
   setelah aturan/profil diubah, `--queue` berikutnya otomatis mencoba ulang. Tanpa
   perubahan, antrean lanjut ke lowongan lain (paksa ulang dengan `--retry-review`;
   yang `failed` dengan `--retry-failed`).
+- Pertanyaan **opsional** yang belum ada jawabannya dikosongkan dan ditulis di log
+  (`dikosongkan (opsional)`), jadi tidak menghentikan lamaran. Yang wajib tetap berhenti.
+- Kalau LinkedIn meminta login atau verifikasi setelah Submit diklik, statusnya
+  `submit_unconfirmed`, "Kirim semua" berhenti, dan tabnya dibiarkan terbuka.
 - `--approve` menolak kalau lowongan sudah pernah terkirim / `submit_unconfirmed`
   atau kuota harian habis. Kalau tab Review hilang, antrean `queued` di-reset ke
   `needs_review` agar bisa di-queue ulang (tidak nyangkut selamanya).
@@ -433,7 +441,14 @@ Di `config.yaml`:
 ```yaml
 daily_apply_limit: 20       # maksimal lamaran terkirim per 24 jam (semua portal)
 linkedin_request_delay: 20  # jeda antar request LinkedIn (detik)
+search_max_age_days: 7      # hanya lowongan yang tayang N hari terakhir; 0 = semua umur
+linkedin_easy_apply_only: true   # utamakan lowongan LinkedIn yang bisa Easy Apply
 ```
+
+- `search_max_age_days` berlaku untuk LinkedIn dan JobStreet, supaya hasil tiap hari tidak
+  berulang. JobStreet hanya punya pilihan 1, 3, 7, 14, dan 31 hari; dipakai yang terdekat di atasnya.
+- `linkedin_easy_apply_only` hanya permintaan ke LinkedIn dan tidak selalu dipatuhi, jadi bot
+  tetap mengecek tombolnya. Kalau hasilnya kosong, pencarian diulang tanpa filter ini.
 
 - Kuota dihitung dari semua lamaran `submitted` dan `submit_unconfirmed` (semua portal) dalam
   24 jam terakhir. `batch_apply.py` dan `apply_linkedin.py --queue/--approve`
@@ -559,7 +574,7 @@ wajib cocok dan file state dihapus setelah dipakai. Jangan pernah push token ke 
 | `tombol Easy Apply tidak muncul` | Lowongan LinkedIn itu tidak pakai Easy Apply (lamaran di situs perusahaan). Lihat `manual_list.py`. |
 | `deskripsi kosong` / `sudah ditutup (expired)` | Lowongan sudah tidak tersedia; bot menandai `archived` dan lanjut. |
 | Skor semua rendah | `profile.yaml`: `skills` dan `target_roles` belum sesuai isi CV. Tambah skill yang benar-benar kamu punya. |
-| Tidak ada lowongan baru | Keyword di `config.yaml` terlalu sempit, atau lokasi di `lokasi_diterima` kurang. Tambah keyword/lokasi. |
+| Tidak ada lowongan baru | Keyword di `config.yaml` terlalu sempit, lokasi di `lokasi_diterima` kurang, atau `search_max_age_days` terlalu kecil. Tambah keyword/lokasi atau naikkan umurnya. |
 | `submit_unconfirmed` | Submit sudah diklik tapi tidak ada tulisan "terkirim". Cek riwayat lamaran & screenshot di `out/`. Kalau ternyata selalu terkirim, kalimat konfirmasi situsnya belum dikenal: lihat teks "setelah klik Submit" di layar dan tambahkan ke `_SENT` di `jobstreet_apply.py`. |
 | `BATCH BERHENTI` | Login habis / captcha / Chrome mati. Bereskan di tab yang terbuka, lalu jalankan lagi. |
 | Banyak lowongan `lokasi:luar` | Kotanya tidak ada di `lokasi_diterima`. Tambah kota, atau set `filter_lokasi: false`. |
@@ -636,7 +651,61 @@ Catatan:
 
 ---
 
-## 16. Test & development
+## 16. Bantuan AI (opsional)
+
+Mati secara bawaan. Aktifkan di dashboard: **Pengaturan > AI**, pilih model, tempel API key milikmu,
+lalu centang fiturnya.
+
+| Fitur | Yang dilakukan |
+|---|---|
+| Nilai kecocokan lowongan | AI membaca iklan dan CV, memberi skor 0 sampai 100 dengan alasan. Skor ini menggantikan skor kata kunci; saringan lokasi, gaji, dan judul tetap berlaku |
+| Tulis surat lamaran | Surat khusus per lowongan. Di JobStreet surat ini ikut terkirim otomatis |
+| Sarankan jawaban | Tombol di menu Pertanyaan. Hanya mengisi kolomnya; kamu yang memeriksa dan menyimpan |
+
+**Supaya tidak mengarang:** AI wajib menyertakan kutipan dari CV untuk klaim di surat. Kode mengecek
+kutipan itu benar ada di CV dan setiap angka di surat berasal dari CV atau profil. Yang tidak lolos
+diganti surat template. Pengecekan ini tidak bisa menangkap semua kalimat yang dilebih-lebihkan, jadi
+baca beberapa surat pertama di menu Lowongan sebelum menjalankan lamaran otomatis.
+
+### Model dan akun
+
+| Model | Cara bayar |
+|---|---|
+| `opencode-go/deepseek-v4.1-flash` (bawaan) | Termasuk langganan OpenCode Go |
+| `opencode/deepseek-v4.1-flash` | Saldo OpenCode, sekitar $0,005 per lowongan |
+| `anthropic/claude-opus-5-6`, `claude-sonnet-5-6`, `claude-haiku-5-5` | Akun Anthropic |
+
+Menyiapkan OpenCode: di Console buka **API keys > Create API key**, lalu di **Settings > Privacy**
+pilih **Global** di bagian Regions. Tanpa itu DeepSeek ditolak.
+
+**Model cadangan** dipakai kalau model utama gagal atau jatahnya habis, dan harus dari penyedia yang
+berbeda. Akun OpenCode Go kedua sengaja tidak didukung sebagai cadangan:
+[ketentuan OpenCode](https://opencode.ai/legal/terms-of-service) melarang memakai beberapa akun untuk
+melewati batas pemakaian, dan pelanggaran bisa membuat akun dihentikan.
+
+OpenCode Go [dirancang untuk coding agent](https://opencode.ai/docs/go/) dan lalu lintasnya dipantau.
+AutoApply mengirim sedikit permintaan per hari dan memperkenalkan diri sebagai `AutoApply`, tetapi
+pemakaian di luar coding tetap atas risikomu. Pilihan yang lebih aman: saldo OpenCode.
+
+### Data dan biaya
+
+**Yang dikirim ke penyedia model:** isi CV, profil, dan iklan lowongan. Nama, email, nomor telepon,
+dan tautan dibuang dulu; data lain di CV (mis. alamat atau tanggal lahir) ikut terkirim. Untuk saran
+jawaban, isi `screening.yaml` ikut dikirim, termasuk gaji. Pertanyaan di `blocked_topics` tidak
+pernah dikirim. DeepSeek lewat OpenCode butuh region Global, jadi datanya bisa diproses di luar Eropa
+dan AS, kemungkinan di China; menurut OpenCode
+datanya tidak disimpan dan tidak dipakai melatih model. Claude Opus 5.6 menyimpan data 30 hari.
+
+Pengaturan > AI menampilkan pemakaian nyata. `ai_daily_limit` (bawaan 10) membatasi lowongan yang
+dinilai dan surat yang ditulis per 24 jam. Lowongan yang sama tidak diproses dua kali selama CV,
+profil, dan iklannya tidak berubah.
+
+API key disimpan di `secrets/`, terpisah dari `config.yaml` dan tidak ikut Git. Kalau AI gagal (key
+ditolak, jatah habis, offline), bot tetap jalan dengan skor dan surat biasa.
+
+---
+
+## 17. Test & development
 
 ```powershell
 .venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-dev.txt
@@ -649,7 +718,7 @@ setiap push/PR.
 
 ---
 
-## 17. Perintah lengkap (referensi)
+## 18. Perintah lengkap (referensi)
 
 Semua dijalankan dari folder `autoapply`, pakai `.venv\Scripts\python.exe`.
 
@@ -692,6 +761,7 @@ Semua dijalankan dari folder `autoapply`, pakai `.venv\Scripts\python.exe`.
 
 # Nilai ulang & surat
 .venv\Scripts\python.exe score.py --rescore --top 10
+.venv\Scripts\python.exe ai_review.py --limit 3              # butuh bantuan AI aktif
 .venv\Scripts\python.exe coverletter.py --top 80
 .venv\Scripts\python.exe coverletter.py --job jobstreet:96204509
 

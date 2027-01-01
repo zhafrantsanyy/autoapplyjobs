@@ -47,6 +47,7 @@ TEMPLATE_DIR = APP_DIR / "templates"
 USER_FILES = ("profile.yaml", "screening.yaml", "config.yaml")
 
 DEFAULT_DAILY_LIMIT = 10
+MIN_SCORE = 45              # skor minimal untuk dilamar (dashboard & jalan.bat)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -69,6 +70,9 @@ CREATE TABLE IF NOT EXISTS jobs (
     description  TEXT,
     easy_apply   INTEGER,
     detail_tries INTEGER DEFAULT 0,
+    ai_score     REAL,
+    ai_reason    TEXT,
+    ai_key       TEXT,
     PRIMARY KEY (portal, job_id)
 );
 CREATE INDEX IF NOT EXISTS idx_status ON jobs(status);
@@ -102,6 +106,9 @@ _JOB_COLUMNS = {
     "description": "TEXT",
     "easy_apply": "INTEGER",
     "detail_tries": "INTEGER DEFAULT 0",
+    "ai_score": "REAL",
+    "ai_reason": "TEXT",
+    "ai_key": "TEXT",
 }
 
 # hasil di tabel applications yang berarti lowongan sudah diproses
@@ -210,6 +217,18 @@ def _load_user(name: str) -> dict:
 def search_keywords(cfg: dict, profile: dict) -> list[str]:
     """Kata kunci pencarian; kalau tidak diisi, pakai posisi yang dicari."""
     return [str(k) for k in cfg.get("keywords") or profile.get("target_roles") or []]
+
+
+DEFAULT_MAX_AGE_DAYS = 7
+
+
+def max_age_days(cfg: dict) -> int:
+    """Umur maksimal lowongan yang dicari (hari); 0 = semua umur."""
+    raw = (cfg or {}).get("search_max_age_days")
+    try:
+        return DEFAULT_MAX_AGE_DAYS if raw is None else max(0, int(float(raw)))
+    except (TypeError, ValueError):
+        return DEFAULT_MAX_AGE_DAYS
 
 
 def load_config() -> dict:
@@ -819,13 +838,15 @@ def validate_setup_details(profile: dict | None, screen: dict | None,
     if cfg is not None:
         cfg = cfg or {}
         for key in ("max_pages", "max_pages_linkedin", "jobstreet_pages", "daily_apply_limit",
-                    "linkedin_request_delay"):
+                    "linkedin_request_delay", "search_max_age_days"):
             if key in cfg and cfg[key] is not None:
                 try:
                     if float(cfg[key]) < 0:
                         problems.append(("config", f"config.yaml: '{key}' tidak boleh negatif"))
                 except (TypeError, ValueError):
                     problems.append(("config", f"config.yaml: '{key}' harus angka"))
+        if not isinstance(cfg.get("linkedin_easy_apply_only", True), bool):
+            problems.append(("config", "config.yaml: 'linkedin_easy_apply_only' harus true atau false"))
         portals = cfg.get("portals")
         if portals is not None and not isinstance(portals, (list, tuple)):
             problems.append(("config", "config.yaml: 'portals' harus berupa list"))

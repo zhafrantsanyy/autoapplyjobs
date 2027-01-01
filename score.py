@@ -27,6 +27,7 @@ import re
 import sqlite3
 from datetime import datetime, timezone
 
+import ai
 import core
 
 HERE = core.HERE
@@ -365,6 +366,21 @@ def choose_cv(job: dict, cvs: list[dict], p: dict) -> tuple[str | None, str]:
     return key, hits
 
 
+def cv_texts(conn: sqlite3.Connection) -> dict[str, str]:
+    return {r["cv_key"]: r["text"] or "" for r in conn.execute("SELECT cv_key, text FROM cvs ORDER BY cv_key")}
+
+
+def with_ai(job: dict, s: float, reason: str, key: str) -> tuple[float, str]:
+    """Nilai AI menggantikan skor kata kunci, selama dihitung untuk CV, profil, dan iklan yang sama.
+
+    Saringan pasti (lokasi, gaji, dealbreaker) sudah lewat sebelum ini; tanda penipuan tetap memotong skor.
+    """
+    if job.get("ai_score") is None or job.get("ai_key") != key:
+        return s, reason
+    final = float(job["ai_score"]) - (15 if scam_flags(job_text(job)) else 0)
+    return max(0.0, final), f"AI {job['ai_score']:.0f}: {job.get('ai_reason') or ''} ({reason})"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--top", type=int, default=20)
@@ -374,6 +390,7 @@ def main() -> int:
     p = load_profile()
     conn = core.connect()
     cvs = load_cvs(conn)
+    texts = cv_texts(conn) if ai.options(core.load_config())["review"] else {}
     if cvs:
         print(f"CV terindeks: {len(cvs)} → {', '.join(c['key'] for c in cvs)}")
 
@@ -396,6 +413,8 @@ def main() -> int:
             cv_key = r["cv_id"]
         if cv_hits:
             reason = f"{reason}; cv:{cv_hits}"
+        if not skip and cv_key in texts:
+            s, reason = with_ai(dict(r), s, reason, ai.review_key(p, texts[cv_key], dict(r)))
         conn.execute(
             "UPDATE jobs SET score=?, reason=?, status=?, cv_id=? WHERE portal=? AND job_id=?",
             (s, reason, "skipped" if skip else "scored", cv_key, r["portal"], r["job_id"]),

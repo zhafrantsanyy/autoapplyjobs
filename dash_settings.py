@@ -17,6 +17,7 @@ from pathlib import Path
 
 import yaml
 
+import ai
 import core
 
 KEEP_BACKUPS = 10
@@ -285,6 +286,8 @@ def read_config() -> dict:
         "location": str(c.get("location") or ""),
         "daily_apply_limit": core.daily_cap(c),
         "linkedin_request_delay": 20 if delay is None else delay,
+        "search_max_age_days": core.max_age_days(c),
+        "linkedin_easy_apply_only": c.get("linkedin_easy_apply_only", True) is not False,
         "portal_options": list(PORTALS),
     }
 
@@ -305,10 +308,55 @@ def save_config(form: dict) -> bool:
         ch["location"] = _text(form["location"], "Lokasi", 100)
     if "daily_apply_limit" in form:
         ch["daily_apply_limit"] = _number(form["daily_apply_limit"], "Batas harian", 0, 100)
+    if "search_max_age_days" in form:
+        ch["search_max_age_days"] = _number(form["search_max_age_days"], "Umur lowongan", 0, 31)
+    if "linkedin_easy_apply_only" in form:
+        ch["linkedin_easy_apply_only"] = form["linkedin_easy_apply_only"] is True
     delay = form.get("linkedin_request_delay")
     if delay is not None and str(delay) != str(current.get("linkedin_request_delay")):
         ch["linkedin_request_delay"] = _number(delay, "Jeda LinkedIn", MIN_LINKEDIN_DELAY, 600)
     return _apply_keys("config.yaml", ch)
+
+
+# ------------------------------------------------------------------ AI (config.yaml + file key)
+def read_ai(conn) -> dict:
+    opt = ai.options(_read("config.yaml")[1])
+    keys = {slot: ai.saved_key(slot, opt[field]) for slot, field in AI_SLOTS.items()}
+    return {**opt, "keys": {slot: key[-4:] for slot, key in keys.items()}, "usage": ai.usage_summary(conn),
+            "models": [{"id": k, "label": v[0], "cost": ai.estimate(k)} for k, v in ai.MODELS.items()]}
+
+
+AI_SLOTS = {"utama": "model", "cadangan": "fallback"}
+
+
+def save_ai(form: dict) -> bool:
+    model = _choice(str(form.get("ai_model") or ai.DEFAULT_MODEL), "Model AI", tuple(ai.MODELS))
+    spare = _choice(str(form.get("ai_fallback") or ""), "Model cadangan", ("", *ai.MODELS))
+    ch: dict = {"ai_model": model, "ai_fallback": spare,
+                "ai_daily_limit": _number(form.get("ai_daily_limit"), "Batas lowongan per hari", 0, 100),
+                "ai_review": form.get("ai_review") is True, "ai_letters": form.get("ai_letters") is True}
+    new = {"utama": (model, str(form.get("key_utama") or "").strip()),
+           "cadangan": (spare, str(form.get("key_cadangan") or "").strip())}
+    if (ch["ai_review"] or ch["ai_letters"]) and not (new["utama"][1] or ai.saved_key("utama", model)):
+        raise SettingsError("Isi API key model utama dulu sebelum mengaktifkan fitur AI")
+    if spare and ai.same_provider(model, spare):
+        raise SettingsError("Model cadangan harus dari penyedia yang berbeda dengan model utama")
+    if spare and not (new["cadangan"][1] or ai.saved_key("cadangan", spare)):
+        raise SettingsError("Isi API key model cadangan, atau pilih Tidak ada")
+    changed = False
+    for slot, (chosen, key) in new.items():
+        if key and chosen:
+            try:
+                ai.save_key(slot, chosen, key)
+            except ai.AiError as exc:
+                raise SettingsError(str(exc)) from exc
+            changed = True
+    return _apply_keys("config.yaml", ch) or changed
+
+
+def forget_ai_keys() -> None:
+    ai.clear_keys()
+    _apply_keys("config.yaml", {"ai_review": False, "ai_letters": False})
 
 
 # ------------------------------------------------------------------ screening.yaml

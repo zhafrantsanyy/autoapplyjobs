@@ -22,6 +22,8 @@ max_pages: 1
 max_pages_linkedin: 1        # guest API gampang 429, jangan agresif
 jobstreet_pages: 1
 linkedin_request_delay: 20   # detik antar request LinkedIn (discover & enrich)
+search_max_age_days: 7       # hanya cari lowongan yang tayang N hari terakhir (LinkedIn & JobStreet); 0 = semua
+linkedin_easy_apply_only: true   # utamakan lowongan Easy Apply; false = semua, sisanya dilamar manual
 
 # Filter awal (dipakai scoring, bukan pembuangan final)
 must_include_title: []
@@ -31,3 +33,11 @@ exclude_title:               # dibuang saat pencarian (batas kata, bukan substri
 # Batas lamaran otomatis per 24 jam (proteksi akun; dihitung semua portal).
 # Mulai kecil (15-20). 0 = tidak boleh melamar sama sekali.
 daily_apply_limit: 20
+
+# Bantuan AI (opsional, memakai akun AI milikmu). Atur dari dashboard: Pengaturan > AI.
+# Key-nya disimpan terpisah di secrets/, bukan di file ini.
+ai_review: false             # nilai kecocokan lowongan
+ai_letters: false            # tulis surat lamaran
+ai_model: opencode-go/deepseek-v4.1-flash
+ai_fallback: ""              # model cadangan, mis. opencode/deepseek-v4.1-flash; kosong = tidak ada
+ai_daily_limit: 10           # maksimal lowongan yang dinilai, dan surat yang ditulis, per 24 jam

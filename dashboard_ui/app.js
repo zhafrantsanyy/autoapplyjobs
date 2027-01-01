@@ -125,8 +125,9 @@ async function pollRun() {
 }
 async function finished() {
   const res = run.state.result;
-  toast({ ok: `${run.state.title}: selesai`, stopped: `${run.state.title}: dihentikan` }[res]
-    || `${run.state.title}: gagal. Lihat log di Ringkasan`, res === "failed");
+  toast({ ok: `${run.state.title}: selesai`, stopped: `${run.state.title}: dihentikan`,
+    partial: `${run.state.title}: selesai, tapi ada langkah yang gagal. Lihat log di Ringkasan` }[res]
+    || `${run.state.title}: gagal. Lihat log di Ringkasan`, res === "failed" || res === "partial");
   await loadOverview();
   // jangan timpa isian yang sedang diketik
   if (!["pengaturan", "pertanyaan"].includes(route()[0])) render();
@@ -400,17 +401,28 @@ const followList = (rows) => [h("p", { class: "small muted" }, "Salin pesannya l
 
 // ------------------------------------------------------------ pertanyaan
 async function pertanyaan() {
-  const { rows } = await api("/api/questions");
+  const { rows, ai } = await api("/api/questions");
   const open = rows.filter((r) => !r.blocked), manual = rows.filter((r) => r.blocked);
   const item = (r) => {
     const input = h("input", { placeholder: "Jawabanmu, misalnya Yes, No, atau 2 years", "aria-label": "Jawaban untuk: " + r.q });
     const pat = h("input", { value: r.pattern, "aria-label": "Pola pencocokan" });
+    const hint = h("p", { class: "small muted", "aria-live": "polite", hidden: true });
+    const suggest = act(async () => {
+      hint.hidden = false;
+      hint.textContent = "Mencari jawabannya di CV dan profilmu";
+      try {
+        const s = await api("/api/ai/suggest", { question: r.q });
+        if (s.answer) input.value = s.answer;
+        hint.textContent = s.answer ? `Saran AI, dari: "${s.basis}". Periksa dulu sebelum disimpan.` : "AI tidak menemukan jawabannya di CV atau profilmu. Jawab sendiri.";
+      } catch (x) { hint.hidden = true; throw x; }
+    });
     const row = h("form", { class: "card", onsubmit: async (e) => {
       e.preventDefault();
       try { toast((await api("/api/rule", { question: r.q, value: input.value, pattern: pat.value })).message); row.remove(); loadOverview(); } catch (x) { toast(x.message, true); }
     } }, h("div", {}, h("b", {}, r.q), h("div", { class: "small muted" }, `Muncul ${r.n} kali, terakhir ${r.time}`)),
     r.tried ? h("p", { class: "small" }, `Jawaban "${r.tried}" tidak ada di pilihan formulir. Tulis jawaban yang sesuai dengan pilihannya.`) : null,
-    h("div", { class: "qa" }, input, h("button", { class: "primary" }, "Simpan jawaban")),
+    r.options.length ? h("p", { class: "small muted" }, "Pilihan di formulir: " + r.options.join(" / ")) : null,
+    h("div", { class: "qa" }, input, h("div", { class: "row" }, ai ? h("button", { type: "button", onclick: suggest }, "Sarankan") : null, h("button", { class: "primary" }, "Simpan jawaban"))), hint,
     h("details", {}, h("summary", {}, "Pola pencocokan (lanjutan)"), h("p", { class: "small muted" }, "Regex. Persingkat supaya jawaban ini juga dipakai untuk pertanyaan yang mirip."), pat));
     return row;
   };
@@ -422,7 +434,7 @@ async function pertanyaan() {
 }
 
 // ------------------------------------------------------------ pengaturan
-const SET_TABS = [["profil", "Profil"], ["jawaban", "Jawaban lamaran"], ["cv", "CV"], ["pencarian", "Pencarian dan batas"], ["aturan", "Semua aturan jawaban"]];
+const SET_TABS = [["profil", "Profil"], ["jawaban", "Jawaban lamaran"], ["cv", "CV"], ["pencarian", "Pencarian dan batas"], ["ai", "AI"], ["aturan", "Semua aturan jawaban"]];
 let uid = 0;
 function field(label, control, hint, wide) {
   const id = "f" + ++uid;
@@ -448,7 +460,7 @@ function tagField(label, name, values, hint) {
   el.read = () => { add(); draw(); return [...list]; };
   return el;
 }
-function settingsForm(url, fields, extra) {
+function settingsForm(url, fields, extra, after) {
   const note = h("span", { class: "small muted" });
   const form = h("form", { novalidate: true, onsubmit: async (e) => {
     e.preventDefault();
@@ -462,6 +474,7 @@ function settingsForm(url, fields, extra) {
       toast(r.message);
       await loadOverview();
       $("problems").replaceChildren(problemBox(r.problems) || "");
+      if (after) return void await after();
       note.textContent = r.problems.length ? `Masih ada ${r.problems.length} hal yang belum lengkap` : "Semua pengaturan lengkap";
     } catch (x) { toast(x.message, true); } finally { if (btn) btn.disabled = false; }
   } }, h("div", { class: "grid2" }, fields.filter(Boolean)), h("div", { class: "saverow" }, h("button", { class: "primary" }, "Simpan"), note));
@@ -513,9 +526,29 @@ const SETTINGS = {
     return settingsForm("/api/settings/config", [
       field("Batas lamaran per 24 jam", num("daily_apply_limit", c.daily_apply_limit), "Gabungan semua portal. Mulai dari 15 sampai 20 supaya akun aman."),
       field("Jeda permintaan LinkedIn (detik)", num("linkedin_request_delay", c.linkedin_request_delay), "Disarankan 20 atau lebih. Terlalu cepat membuat LinkedIn memblokir."),
-      field("Lokasi pencarian LinkedIn", txt("location", c.location)), portals,
+      field("Umur lowongan paling lama (hari)", num("search_max_age_days", c.search_max_age_days), "Untuk LinkedIn dan JobStreet. Angka kecil membuat hasil harian lebih segar. 0 untuk semua umur."),
+      field("Lokasi pencarian LinkedIn", txt("location", c.location)),
+      h("label", { class: "check wide" }, h("input", { type: "checkbox", "data-easy": true, checked: c.linkedin_easy_apply_only }), "Utamakan lowongan LinkedIn yang bisa Easy Apply"), portals,
       tagField("Kata kunci", "keywords", c.keywords, "Kosongkan untuk memakai Posisi yang dicari di tab Profil. Makin banyak, makin lama pencariannya."), tagField("Buang kalau judul memuat", "exclude_title", c.exclude_title)],
-    (form) => ({ portals: [...form.querySelectorAll("[data-portal]:checked")].map((x) => x.value) }));
+    (form) => ({ portals: [...form.querySelectorAll("[data-portal]:checked")].map((x) => x.value),
+      linkedin_easy_apply_only: form.querySelector("[data-easy]").checked }));
+  },
+  ai({ ai: a }) {
+    const usd = (n) => (n ? `$${n.toFixed(n < 0.1 ? 3 : 2)}` : "$0");
+    const used = (u) => `${u.calls} permintaan, ${u.tokens.toLocaleString("id-ID")} token` + (u.cost ? `, sekitar ${usd(u.cost)}` : "");
+    const key = (slot) => h("input", { name: "key_" + slot, type: "password", autocomplete: "off", placeholder: a.keys[slot] ? `Tersimpan, berakhiran ${a.keys[slot]}` : "Tempel API key" });
+    const models = a.models.map((m) => [m.id, m.label + (m.cost === null ? ", termasuk langganan" : `, sekitar ${usd(m.cost)} per lowongan`)]);
+    const check = (k, on, label, hint) => h("div", { class: "field wide" }, h("label", { class: "check" }, h("input", { type: "checkbox", "data-ai": k, checked: on }), label), h("span", { class: "small muted" }, hint));
+    return [h("div", { class: "notice" }, "Opsional. Memakai akun AI milikmu. Yang dikirim ke penyedia model yang kamu pilih: isi CV (nama, email, dan nomor telepon dibuang dulu), profil, dan iklan lowongan. DeepSeek butuh region Global, jadi datanya bisa diproses di luar Eropa dan AS, kemungkinan di China. Untuk saran jawaban, jawaban lamaranmu ikut dikirim, termasuk gaji."),
+      settingsForm("/api/settings/ai", [
+        field("Model utama", select("ai_model", a.model, models)), field("API key model utama", key("utama"), "Disimpan di laptop ini saja. OpenCode: buat di Console, menu API keys. DeepSeek juga perlu Settings > Privacy > Regions: Global."),
+        field("Model cadangan", select("ai_fallback", a.fallback, [["", "Tidak ada"], ...models])), field("API key model cadangan", key("cadangan"), "Dipakai kalau model utama gagal atau jatahnya habis. Harus dari penyedia yang berbeda."),
+        check("ai_review", a.review, "Nilai kecocokan lowongan", "AI membaca iklan dan CV, lalu nilainya menggantikan skor kata kunci. Saringan lokasi, gaji, dan judul tetap berlaku."),
+        check("ai_letters", a.letters, "Tulis surat lamaran", "Surat ini ikut terkirim otomatis di JobStreet. Setiap angka dan kutipan dicocokkan dengan CV; yang tidak cocok memakai surat template. Hasilnya bisa dibaca di menu Lowongan."),
+        field("Batas lowongan per hari", num("ai_daily_limit", a.daily_limit), "Lowongan yang dinilai dan surat yang ditulis dalam 24 jam."),
+      ], (form) => Object.fromEntries([...form.querySelectorAll("[data-ai]")].map((x) => [x.dataset.ai, x.checked])), render),
+      h("p", { class: "small muted" }, `Pemakaian 24 jam terakhir: ${used(a.usage.day)}. 30 hari: ${used(a.usage.month)}.`),
+      a.keys.utama || a.keys.cadangan ? h("div", {}, h("button", { onclick: act(async () => { toast((await api("/api/ai/forget", {})).message); await render(); }) }, "Hapus API key")) : null];
   },
   cv({ cvs }) {
     const file = h("input", { type: "file", accept: ".pdf,.docx,.txt,.md", multiple: true, "aria-label": "Pilih file CV" });
@@ -561,7 +594,7 @@ const SETTINGS = {
 async function pengaturan(sub) {
   const tab = SET_TABS.some((t) => t[0] === sub) ? sub : "profil";
   const st = await api("/api/settings");
-  const need = { profil: "profile", jawaban: "screening", aturan: "screening", pencarian: "config" }[tab];
+  const need = { profil: "profile", jawaban: "screening", aturan: "screening", pencarian: "config", ai: "config" }[tab];
   const body = need && !st[need] ? h("div", { class: "notice bad" }, st.errors.join(" ")) : SETTINGS[tab](st);
   return [head("Pengaturan", "Tersimpan di file YAML di laptopmu. File lama dicadangkan otomatis."),
     h("div", { id: "problems" }, problemBox(st.problems)), tabs("pengaturan", SET_TABS, tab), h("section", { class: "card" }, body)];

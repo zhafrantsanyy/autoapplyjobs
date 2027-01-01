@@ -8,11 +8,12 @@ import subprocess
 import sys
 import threading
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
+import ai
 import core
 
-MIN_SCORE = 45
+MIN_SCORE = core.MIN_SCORE
 LOG_LINES = 5000
 # "progres 12/40, sisa sekitar 35 menit" (dicetak skrip yang lama, mis. enrich.py)
 PROGRESS = re.compile(r"progres (\d+/\d+)(?:, (.+))?")
@@ -29,24 +30,32 @@ class Step:
     # lamaran (menghentikan di tengah submit = lamaran terkirim tapi tidak tercatat);
     # "never" tunggu sampai selesai
     stop: str = "any"
+    # portal yang dikerjakan langkah ini. Kalau gagal (login habis, Cloudflare), hanya
+    # langkah lain di portal yang sama yang dilewati. Kosong = seluruh proses berhenti
+    portal: str = ""
 
 
 # Urutan & argumen sama dengan jalan.bat (dijaga oleh tests/test_dashboard.py)
 PIPELINE = (
-    Step("jobstreet_search", "Cari lowongan JobStreet", ("jobstreet_cdp.py", "--pages", "2"), chrome=True),
-    Step("discover", "Cari lowongan LinkedIn", ("discover.py", "-p", "linkedin")),
-    Step("enrich", "Ambil deskripsi LinkedIn", ("enrich.py",)),
+    Step("jobstreet_search", "Cari lowongan JobStreet", ("jobstreet_cdp.py", "--pages", "2"), chrome=True,
+         portal="jobstreet"),
+    Step("discover", "Cari lowongan LinkedIn", ("discover.py", "-p", "linkedin"), portal="linkedin"),
+    Step("enrich", "Ambil deskripsi LinkedIn", ("enrich.py",), portal="linkedin"),
     Step("score", "Nilai awal & pilih CV", ("score.py", "--rescore", "--top", "10")),
-    Step("jobstreet_detail", "Ambil deskripsi JobStreet", ("jobstreet_detail.py", "--limit", "60"), chrome=True),
+    Step("jobstreet_detail", "Ambil deskripsi JobStreet", ("jobstreet_detail.py", "--limit", "60"), chrome=True,
+         portal="jobstreet"),
     Step("rescore", "Nilai ulang dengan deskripsi lengkap", ("score.py", "--rescore", "--top", "10")),
+    # hanya dijalankan kalau diaktifkan; gagal = lanjut dengan skor biasa
+    Step("ai_review", "Nilai kecocokan dengan AI", ("ai_review.py",), portal="ai"),
     Step("coverletter", "Buat surat lamaran", ("coverletter.py", "--top", "80")),
     Step("batch_apply", "Lamar otomatis di JobStreet",
          ("batch_apply.py", "--min-score", str(MIN_SCORE), "--min-gap", "90", "--max-gap", "240"),
-         chrome=True, preflight=True, stop="gap"),
+         chrome=True, preflight=True, stop="gap", portal="jobstreet"),
     Step("linkedin_probe", "Cek lowongan LinkedIn Easy Apply",
-         ("apply_linkedin.py", "--probe", "15", "--min-score", str(MIN_SCORE)), chrome=True),
+         ("apply_linkedin.py", "--probe", "15", "--min-score", str(MIN_SCORE)), chrome=True, portal="linkedin"),
     Step("linkedin_queue", "Siapkan Easy Apply sampai Review",
-         ("apply_linkedin.py", "--queue", "3", "--min-score", str(MIN_SCORE)), chrome=True, preflight=True),
+         ("apply_linkedin.py", "--queue", "3", "--min-score", str(MIN_SCORE)), chrome=True, preflight=True,
+         portal="linkedin"),
     Step("linkedin_list", "Daftar yang menunggu persetujuan", ("apply_linkedin.py", "--list")),
     Step("notify", "Notifikasi ringkasan", ("notify.py",)),
 )
@@ -72,12 +81,14 @@ def _with_portals(steps: tuple[Step, ...], cfg: dict) -> list[Step]:
     portals = [p for p in cfg.get("portals") or ["linkedin"] if p != "jobstreet"]
     out = []
     for s in steps:
+        if s.id == "ai_review" and not ai.options(cfg)["review"]:
+            continue
         if s.id != "discover":
             out.append(s)
         elif portals:
             args = ("discover.py", *(a for p in portals for a in ("-p", str(p))))
-            out.append(Step(s.id, "Cari lowongan " + ", ".join(p.title() for p in portals)
-                            if portals != ["linkedin"] else s.label, args))
+            label = s.label if portals == ["linkedin"] else "Cari lowongan " + ", ".join(p.title() for p in portals)
+            out.append(replace(s, label=label, args=args))
     return out
 
 
@@ -188,21 +199,33 @@ class Runner:
 
     def _run(self, steps: list[Step]) -> None:
         result = "ok"
+        failed_portals: set[str] = set()
         try:
             for i, step in enumerate(steps):
                 with self._lock:
                     if self._stop:
                         result = "stopped"
                         break
+                    if step.portal in failed_portals:
+                        self._state["steps"][i]["status"] = "skipped"
+                        self._emit(f"=== {step.label}: dilewati karena langkah sebelumnya di "
+                                   f"{step.portal.title()} gagal ===")
+                        continue
                     self._state["steps"][i]["status"] = "running"
                 code = self._run_step(step)
                 with self._lock:
                     if code == 0:
                         self._state["steps"][i]["status"] = "ok"
+                    elif step.portal and not self._stop:
+                        self._state["steps"][i]["status"] = "failed"
+                        failed_portals.add(step.portal)
                     else:
                         result = "stopped" if self._stop else "failed"
                         self._state["steps"][i]["status"] = result
                         break
+            if result == "ok" and failed_portals:
+                done = any(s["status"] == "ok" for s in self._state["steps"])
+                result = "partial" if done else "failed"
         except Exception as exc:  # noqa: BLE001
             self._emit(f"Gagal menjalankan: {exc}")
             result = "failed"

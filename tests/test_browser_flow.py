@@ -225,3 +225,89 @@ def test_linkedin_approve_needs_confirmation(open_page, browser, tmp_path, after
     li.cmd_approve(browser, conn, "123456", cfg={"daily_apply_limit": 5})
     assert [r[0] for r in conn.execute("SELECT result FROM applications")] == [result]
     assert conn.execute("SELECT status FROM jobs").fetchone()[0] == status
+
+
+def _queued(conn, *ids):
+    for jid in ids:
+        conn.execute("INSERT INTO jobs (portal, job_id, title, status) VALUES ('linkedin',?,'T','scored')", (jid,))
+        core.record_application(conn, "linkedin", jid, "cv.pdf", "surat.md", "queued")
+    conn.commit()
+
+
+def test_linkedin_checkpoint_after_submit_is_never_resent_and_stops_batch(open_page, browser, tmp_path):
+    """Verifikasi keamanan setelah klik Submit: lamaran mungkin sudah terkirim."""
+    pages = {"https://www.linkedin.com/checkpoint/": "<h1>Security check</h1>",
+             "https://www.linkedin.com/": "<button onclick=\"location.href='/checkpoint/challenge'\">"
+                                          "Submit application</button>"}
+    first, second = open_page(pages), open_page(pages)
+    first.goto("https://www.linkedin.com/jobs/view/111111/")
+    second.goto("https://www.linkedin.com/jobs/view/222222/")
+    conn = core.connect(tmp_path / "jobs.db")
+    _queued(conn, "111111", "222222")
+    cfg = {"daily_apply_limit": 5}
+    assert li.cmd_approve_many(browser, conn, ["111111", "222222"], cfg=cfg, min_gap=0, max_gap=0) == 1
+    assert core.processed_result(conn, "linkedin", "111111") == "submit_unconfirmed"
+    assert core.submitted_last_24h(conn) == 1
+    assert core.already_processed(conn, "linkedin", "111111", retry_failed=True, retry_review=True)
+    assert core.processed_result(conn, "linkedin", "222222") == "queued"
+    assert "/jobs/view/222222" in second.url
+    assert not first.is_closed()              # pengguna menyelesaikan verifikasinya di sini
+
+
+def test_linkedin_error_after_click_is_unconfirmed(open_page, browser, tmp_path, monkeypatch):
+    page = open_page({"https://www.linkedin.com/": "<button>Submit application</button>"})
+    page.goto("https://www.linkedin.com/jobs/view/123456/")
+    conn = core.connect(tmp_path / "jobs.db")
+    _queued(conn, "123456")
+
+    def boom(*a, **k):
+        raise RuntimeError("Target closed")
+    monkeypatch.setattr(jsa, "wait_until_sent", boom)
+    li.cmd_approve(browser, conn, "123456", cfg={"daily_apply_limit": 5})
+    row = conn.execute("SELECT result, cv_path, cover_letter FROM applications").fetchone()
+    assert tuple(row) == ("submit_unconfirmed", "cv.pdf", "surat.md")
+
+
+def test_linkedin_unclickable_submit_goes_back_to_review(open_page, browser, tmp_path):
+    page = open_page({"https://www.linkedin.com/": "<button>Submit application</button>"})
+    page.goto("https://www.linkedin.com/jobs/view/123456/")
+    conn = core.connect(tmp_path / "jobs.db")
+    _queued(conn, "123456")
+    real = li.find_submit
+    li.find_submit = lambda p: None
+    try:
+        assert li.cmd_approve(browser, conn, "123456", cfg={"daily_apply_limit": 5}) == 1
+    finally:
+        li.find_submit = real
+    assert core.processed_result(conn, "linkedin", "123456") == "needs_review"
+
+
+REVIEW = "document.body.innerHTML='<button>Submit application</button>'"
+UNKNOWN = ("<label for=a>Twitter handle{star}</label><input id=a type=text {req}>"
+           "<label for=b>Favourite colour</label><select id=b><option value=''>Pilih</option><option>Biru</option></select>"
+           "<fieldset><legend>Preferred office?</legend><label><input type=radio name=r id=r1>A</label>"
+           "<label><input type=radio name=r id=r2>B</label></fieldset>")
+
+
+def test_linkedin_optional_unknown_fields_are_left_blank(open_page):
+    page = open_page({})
+    page.set_content(UNKNOWN.format(star="", req="") + f"<button onclick=\"{REVIEW}\">Next</button>")
+    res = li.prepare(page, "cv-marketing.pdf", SCREEN)
+    assert res["result"] == "at_review"
+    assert len(res["left_blank"]) == 3       # tetap ditampilkan sebelum pengguna menyetujui
+
+
+@pytest.mark.parametrize("star,req", [("", "required"), ("", "aria-required=true"), (" *", "")])
+def test_linkedin_required_unknown_field_still_stops(open_page, star, req):
+    page = open_page({})
+    page.set_content(UNKNOWN.format(star=star, req=req) + f"<button onclick=\"{REVIEW}\">Next</button>")
+    res = li.prepare(page, "cv-marketing.pdf", SCREEN)
+    assert res["result"] == "needs_review" and ["Twitter" in u for u in res["unresolved"]] == [True]
+
+
+def test_linkedin_unmarked_but_enforced_field_asks_the_user(open_page):
+    """Kolom wajib yang tidak ditandai: halaman tidak maju → ditanyakan, bukan gagal teknis."""
+    page = open_page({})
+    page.set_content(UNKNOWN.format(star="", req="") + "<button>Next</button>")
+    res = li.prepare(page, "cv-marketing.pdf", SCREEN)
+    assert res["result"] == "needs_review" and any("Twitter" in u for u in res["unresolved"])

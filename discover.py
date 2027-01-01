@@ -191,6 +191,7 @@ LI_URL = re.compile(
     r'href=["\'](https://(?:[a-z]{2,3}\.)?(?:www\.)?linkedin\.com/jobs/view/[^"\'?]+)'
 )
 LI_ID = re.compile(r"(?:-|/)(\d{6,})$")
+LI_POSTED = re.compile(r'<time\b[^>]*\bdatetime="(\d{4}-\d{2}-\d{2})')
 LI_CARD_SPLIT = re.compile(r"<li[\s>]", re.I)
 
 
@@ -225,6 +226,7 @@ def parse_linkedin_html(body: str) -> list[dict]:
         company = clean(LI_TAG.sub(" ", m_comp.group(1))) if m_comp else ""
         m_loc = LI_LOC.search(chunk)
         loc = clean(m_loc.group(1)) if m_loc else ""
+        m_posted = LI_POSTED.search(chunk)
         mid = LI_ID.search(url.rstrip("/"))
         job_id = mid.group(1) if mid else core.stable_id(url)
         out.append({
@@ -235,31 +237,48 @@ def parse_linkedin_html(body: str) -> list[dict]:
             "location": loc,
             "url": url,
             "salary": "",
-            "posted": "",
+            "posted": m_posted.group(1) if m_posted else "",
             "keyword": "",
             "snippet": "",
         })
     return out
 
 
-def fetch_linkedin(keyword: str, location: str, pages: int, delay: float = 20.0) -> list[dict]:
+def fetch_linkedin(keyword: str, location: str, pages: int, delay: float = 20.0,
+                   max_age_days: int = 0, easy_apply_only: bool = False) -> list[dict]:
     """LinkedIn guest job search API — tanpa login, hasil parsial.
 
     Jeda default 20s (+jitter) antar request sesuai batas aman guest API.
     Offset dimajukan berdasarkan jumlah kartu MENTAH (bukan hasil parse) supaya
     tidak bergeser saat ada kartu yang di-skip; start dibatasi 1000.
+
+    Filter Easy Apply LinkedIn tidak selalu berfungsi, jadi tidak dipercaya sebagai
+    bukti (tetap dicek `apply_linkedin.py --probe`), dan dilepas kalau hasilnya kosong.
     """
+    filters = {}
+    if max_age_days > 0:
+        filters["f_TPR"] = f"r{max_age_days * 86400}"
+    if easy_apply_only:
+        filters["f_AL"] = "true"
     out: list[dict] = []
     start = 0
     seen: set[str] = set()
     for _page in range(pages):
         if start >= 1000:
             break
-        params = {"keywords": keyword, "location": location, "start": start}
-        r = _get("https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search",
-                 params=params)
-        body = r.text if (r is not None and r.status_code == 200) else ""
-        raw = _raw_linkedin_card_count(body)
+        while True:
+            params = {"keywords": keyword, "location": location, "start": start, **filters}
+            r = _get("https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search",
+                     params=params)
+            answered = r is not None and r.status_code == 200
+            body = r.text if answered else ""
+            raw = _raw_linkedin_card_count(body)
+            if raw or not answered or start or "f_AL" not in filters:
+                break
+            print("  ~ kosong dengan filter Easy Apply, dicoba tanpa filter itu")
+            del filters["f_AL"]
+            if delay > 0:
+                time.sleep(delay + random.uniform(0, 3))
         items = parse_linkedin_html(body)
         if raw == 0 or (not items and raw == 0):
             if delay > 0:
@@ -634,7 +653,9 @@ def main() -> int:
             print(f"[{portal}] '{kw}' @ {location} ...", flush=True)
             try:
                 if portal == "linkedin":
-                    jobs = fn(kw, location, portal_pages, delay=li_delay)
+                    jobs = fn(kw, location, portal_pages, delay=li_delay,
+                              max_age_days=core.max_age_days(cfg),
+                              easy_apply_only=cfg.get("linkedin_easy_apply_only", True) is not False)
                 else:
                     jobs = fn(kw, location, portal_pages)
             except Exception as exc:  # noqa: BLE001
