@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import http.client
+import io
 import json
 import os
 import re
@@ -642,3 +643,42 @@ def test_mac_app_opens_running_dashboard_instead_of_second_server(monkeypatch):
     monkeypatch.setattr(autoapply_app.webbrowser, "open", opened.append)
     assert autoapply_app.launch_in_background() == 0
     assert opened == ["http://127.0.0.1:8766"]
+
+
+# ------------------------------------------------------------------ Chrome bot
+@pytest.mark.parametrize("targets,ready", [
+    ([{"type": "page"}, {"type": "service_worker"}], True),
+    ([{"type": "service_worker"}], False),          # Mac: Chrome hidup, semua jendela ditutup
+    ([], False), ({"bukan": "daftar"}, False),
+])
+def test_chrome_without_window_is_not_ready(monkeypatch, targets, ready):
+    class Fake:
+        def open(self, url, timeout):
+            return io.BytesIO(json.dumps(targets).encode())
+
+    monkeypatch.setattr(dashboard, "_LOCAL", Fake())
+    assert dashboard.chrome_ready() is ready
+
+
+def test_open_chrome_starts_it_again_when_window_is_closed(monkeypatch):
+    started = []
+    monkeypatch.setattr(dashboard, "chrome_path", lambda: "chrome")
+    monkeypatch.setattr(dashboard.subprocess, "Popen", lambda cmd, **_k: started.append(cmd))
+    monkeypatch.setattr(dashboard, "chrome_ready", lambda: False)
+    dashboard.open_chrome()
+    monkeypatch.setattr(dashboard, "chrome_ready", lambda: True)
+    assert "sudah terbuka" in dashboard.open_chrome()
+    assert len(started) == 1 and any("chrome-jobapply" in a for a in started[0])
+
+
+def test_connect_failure_is_explained_without_traceback():
+    class Chromium:
+        def connect_over_cdp(self, *_a, **_k):
+            raise RuntimeError("Browser context management is not supported.\nCall log:")
+
+    pw = type("Pw", (), {"chromium": Chromium()})
+    with pytest.raises(SystemExit) as exc:
+        core.connect_chrome(pw, "http://127.0.0.1:9")
+    text = str(exc.value)
+    assert "Buka Chrome bot" in text and "Call log" not in text
+    assert "Yang menjawab di http://127.0.0.1:9: tidak ada" in text

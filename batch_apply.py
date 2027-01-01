@@ -149,7 +149,7 @@ def main() -> int:
     stopped = ""
     attempts = 0
     with sync_playwright() as pw:
-        browser = pw.chromium.connect_over_cdp(args.cdp, timeout=20000)
+        browser = core.connect_chrome(pw, args.cdp)
         for row in queue:
             if attempts >= want:
                 more = (wait_for_quota(conn, daily_cap, args.wait_quota, attempts)

@@ -630,6 +630,7 @@ wajib cocok dan file state dihapus setelah dipakai. Jangan pernah push token ke 
 |---|---|
 | `PREFLIGHT GAGAL` | Masih ada placeholder di `profile.yaml`/`screening.yaml`. Perbaiki sesuai daftar, cek dengan `preflight.py`. |
 | `ECONNREFUSED 127.0.0.1:9222` | Chrome bot belum dibuka. Jalankan `start-chrome.bat`. |
+| `Tidak bisa tersambung ke Chrome bot` / `Browser context management is not supported` | Chrome bot hidup tapi tidak bisa dipakai, atau port 9222 dipakai program lain. Tutup Chrome bot sepenuhnya (Mac: Cmd+Q), lalu klik **Buka Chrome bot** di dashboard. Kalau berulang, lihat baris "Yang menjawab di ..." di log. |
 | Lowongan `blocked: true` / muncul "Just a moment..." | Cloudflare. Bot menunggu ~30 detik; kalau tetap, selesaikan captcha di tab Chrome yang dibiarkan terbuka, tunggu 5–10 menit, jangan jalankan berulang cepat. |
 | LinkedIn 429 di `discover`/`enrich` | Terlalu cepat. Naikkan `linkedin_request_delay` (mis. 30), jalankan lagi besok. |
 | `database is locked` | Ada proses lain yang masih jalan. Tutup jendela bot yang lain, tunggu 1 menit, jalankan lagi. |

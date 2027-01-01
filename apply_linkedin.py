@@ -966,7 +966,7 @@ def main() -> int:
         return 2
 
     with sync_playwright() as pw:
-        browser = pw.chromium.connect_over_cdp(args.cdp, timeout=20000)
+        browser = core.connect_chrome(pw, args.cdp)
         if not browser.contexts:
             print("Chrome tidak punya context/tab — buka Chrome bot dulu")
             return 1

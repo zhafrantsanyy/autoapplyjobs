@@ -51,6 +51,13 @@ def finish(name: str) -> str:
 MAC = sys.argv[1].endswith(".app")
 
 
+def launchers() -> list[str]:
+    """Proses dari klik ikon yang belum selesai (server & langkah bot tidak dihitung)."""
+    out = subprocess.run(["ps", "-axww", "-o", "command="], capture_output=True, text=True, check=True).stdout
+    exe = sys.argv[1] + "/Contents/MacOS/"
+    return [c for c in out.splitlines() if c.startswith(exe) and "--serve" not in c and "--run" not in c]
+
+
 def launch():
     """Buka aplikasi seperti pengguna; di Mac lewat `open`, sama dengan klik ikonnya."""
     if MAC:
@@ -115,8 +122,29 @@ try:
     call("/api/run", {"action": "linkedin_probe"})
     assert "memeriksa 0 lowongan" in finish("sambung ke Chrome")
     if MAC:
+        # Chrome di Mac tetap hidup setelah jendelanya ditutup; dashboard harus bisa memulihkannya
+        cdp = "http://127.0.0.1:9222"
+        for t in json.loads(web.open(cdp + "/json/list", timeout=5).read()):
+            if t["type"] == "page":
+                web.open(f"{cdp}/json/close/{t['id']}", timeout=5).close()
+        wait(lambda: not call("/api/overview")["chrome"], "jendela tertutup masih dianggap terhubung")
+        web.open(cdp + "/json/version", timeout=5).close()       # prosesnya masih hidup
+        time.sleep(5)
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as pw:
+            try:
+                pw.chromium.connect_over_cdp(cdp, timeout=20000)
+                print("tanpa jendela: tersambung")
+            except Exception as exc:  # noqa: BLE001
+                print("tanpa jendela:", str(exc).splitlines()[0])
+        print(call("/api/chrome", {})["message"])
+        wait(lambda: call("/api/overview")["chrome"], "jendela Chrome bot tidak terbuka lagi")
+        call("/api/run", {"action": "linkedin_probe"})
+        assert "memeriksa 0 lowongan" in finish("sambung lagi ke Chrome")
         launch()                                 # klik ikon lagi saat masih berjalan
         time.sleep(4)
+        # Mac mengabaikan klik berikutnya selama proses klik ini belum selesai (lambat di Intel)
+        wait(lambda: not launchers(), "klik ikon kedua tidak selesai")
         assert call("/api/overview")["background"], "tombol Tutup harus tampil di Mac"
         assert call("/api/overview")["cv_indexed"] == 1
     call("/api/quit", {})

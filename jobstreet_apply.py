@@ -811,7 +811,7 @@ def main() -> int:
     log(f"surat    : {letter_file.name if letter_file.exists() else 'belum ada'}")
 
     with sync_playwright() as pw:
-        browser = pw.chromium.connect_over_cdp(args.cdp, timeout=20000)
+        browser = core.connect_chrome(pw, args.cdp)
         if not browser.contexts:
             log("Chrome tidak punya context/tab — buka Chrome bot dulu")
             return 1

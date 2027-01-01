@@ -17,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 
+import requests
 import yaml
 
 FROZEN = bool(getattr(sys, "frozen", False))      # True di aplikasi hasil PyInstaller
@@ -522,6 +523,32 @@ def remaining_quota(conn: sqlite3.Connection, cfg: dict, portal: str | None = No
 
 
 # ------------------------------------------------------------------ tab Chrome
+def _who_answers(cdp: str) -> str:
+    """Program yang menjawab di port debug, untuk pesan galat."""
+    try:
+        with requests.Session() as s:
+            s.trust_env = False             # localhost tidak boleh lewat proxy
+            info = s.get(cdp.rstrip("/") + "/json/version", timeout=3).json()
+        return f"{info.get('Browser')} | {info.get('User-Agent')}"[:300]
+    except (requests.RequestException, ValueError, AttributeError):
+        return "tidak ada"
+
+
+def connect_chrome(pw, cdp: str):
+    """Sambungkan ke Chrome bot; kalau gagal, berhenti dengan pesan yang bisa ditindaklanjuti."""
+    try:
+        return pw.chromium.connect_over_cdp(cdp, timeout=20000)
+    except Exception as exc:  # noqa: BLE001
+        # "Browser context management is not supported" = yang menjawab tidak punya profil browser
+        # yang bisa dipakai. Pemicunya belum diketahui: menutup semua jendela Chrome di Mac saja
+        # tidak menimbulkannya (lihat packaging/smoke_test.py)
+        raise SystemExit("Tidak bisa tersambung ke Chrome bot.\n"
+                         "Tutup Chrome bot sepenuhnya (Mac: Cmd+Q), klik Buka Chrome bot di dashboard"
+                         " (atau start-chrome.bat), lalu jalankan lagi.\n"
+                         f"Yang menjawab di {cdp}: {_who_answers(cdp)}\n"
+                         f"Detail: {(str(exc).splitlines() or [''])[0][:200]}") from None
+
+
 def open_tab(browser):
     """Tab baru di latar belakang Chrome bot.
 
