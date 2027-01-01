@@ -234,7 +234,7 @@ function setupCard() {
   return h("section", { class: "card" }, h("h2", {}, "Siapkan dulu"),
     h("div", { class: "notice" }, h("b", {}, "Bot hanya bekerja selama komputer ini menyala."), h("ul", {},
       h("li", {}, h("b", {}, "Manual: "), "cukup laptop atau PC pribadi. Klik Cari dan lamar saat mau melamar, lalu biarkan menyala dan tidak sleep sampai prosesnya selesai."),
-      h("li", {}, h("b", {}, "Otomatis setiap hari: "), "butuh komputer yang menyala terus atau VPS Windows, ditambah jadwal yang dipasang dari versi kode sumber. Aplikasi terpasang belum punya jadwal."))),
+      h("li", {}, h("b", {}, "Otomatis setiap hari: "), "butuh komputer yang menyala terus atau VPS Windows. Nyalakan jadwalnya di ", h("a", { href: "#pengaturan/jadwal" }, "Pengaturan > Jadwal"), " dan biarkan AutoApply terbuka."))),
     h("ol", { class: "steps" }, steps.map(([ok, title, note, btn], i) => h("li", {},
       h("span", { class: "mark" + (ok ? " ok" : "") }, ok ? "✓" : i + 1),
       h("div", {}, title, h("div", { class: "small muted" }, note)), btn))));
@@ -270,6 +270,11 @@ function chart(daily) {
   });
   return svg;
 }
+const lastRun = (x) => (x ? h("span", { class: "chip " + (x.ok ? "good" : "warning") }, `Terakhir ${x.at}: ${x.note}`) : null);
+function scheduleLine(sc) {
+  return h("div", { class: "row" }, h("span", {}, sc.enabled ? `Jadwal aktif. Berikutnya ${sc.next || "belum ada, pilih harinya dulu"}.` : "Jadwal otomatis mati."),
+    sc.enabled ? lastRun(sc.last) : null, h("a", { class: "btn sm", href: "#pengaturan/jadwal" }, sc.enabled ? "Ubah jadwal" : "Atur jadwal"));
+}
 function ringkasan() {
   const o = overview, q = o.quota, sum = o.daily.reduce((a, d) => a + d.n, 0);
   $("tip").hidden = true;
@@ -291,6 +296,7 @@ function ringkasan() {
         h("button", { "data-run": true, onclick: act(() => start("search")) }, "Cari saja"),
         h("button", { "data-run": true, onclick: act(() => start("dry_run")) }, "Uji coba 1 formulir")),
       h("p", { class: "small muted" }, "Cari saja dan Uji coba tidak mengirim lamaran apa pun."),
+      scheduleLine(o.schedule),
       h("details", {}, h("summary", {}, "Jalankan satu langkah"), h("div", { class: "row steps-one" },
         [["jobstreet_search", "Cari JobStreet"], ["discover", "Cari portal lain"], ["enrich", "Deskripsi LinkedIn"], ["jobstreet_detail", "Deskripsi JobStreet"], ["rescore", "Nilai ulang"], ["coverletter", "Buat surat"], ["linkedin_probe", "Cek Easy Apply"], ["linkedin_queue", "Siapkan LinkedIn"]]
           .map(([a, l]) => h("button", { class: "sm", "data-run": true, onclick: act(() => start(a)) }, l)))),
@@ -480,7 +486,7 @@ async function pertanyaan() {
 }
 
 // ------------------------------------------------------------ pengaturan
-const SET_TABS = [["profil", "Profil"], ["jawaban", "Jawaban lamaran"], ["cv", "CV"], ["pencarian", "Pencarian dan batas"], ["ai", "AI"], ["aturan", "Semua aturan jawaban"]];
+const SET_TABS = [["profil", "Profil"], ["jawaban", "Jawaban lamaran"], ["cv", "CV"], ["pencarian", "Pencarian dan batas"], ["jadwal", "Jadwal"], ["ai", "AI"], ["aturan", "Semua aturan jawaban"]];
 let uid = 0;
 function field(label, control, hint, wide) {
   const id = "f" + ++uid;
@@ -506,7 +512,7 @@ function tagField(label, name, values, hint) {
   el.read = () => { add(); draw(); return [...list]; };
   return el;
 }
-function settingsForm(url, fields, extra, after) {
+function settingsForm(url, fields, extra, after, sure) {
   const note = h("span", { class: "small muted" });
   const form = h("form", { novalidate: true, onsubmit: async (e) => {
     e.preventDefault();
@@ -514,6 +520,7 @@ function settingsForm(url, fields, extra, after) {
     form.querySelectorAll("[name]").forEach((el) => { if (el.type !== "checkbox") body[el.name] = el.value; });
     form.querySelectorAll("[data-tags]").forEach((el) => { body[el.dataset.tags] = el.read(); });
     if (extra) Object.assign(body, extra(form));
+    if (sure && !(await sure(body))) return;
     if (btn) btn.disabled = true;
     try {
       const r = await api(url, body);
@@ -595,6 +602,28 @@ const SETTINGS = {
     (form) => ({ portals: [...form.querySelectorAll("[data-portal]:checked")].map((x) => x.value),
       linkedin_easy_apply_only: form.querySelector("[data-easy]").checked }));
   },
+  jadwal({ schedule: sc }) {
+    const tick = (attr, v, on, label) => h("label", { class: "check" }, h("input", { type: "checkbox", [attr]: true, value: v, checked: on }), label);
+    return [h("p", { class: "muted" }, "Bot berjalan sendiri di jam pilihanmu, paling banyak sekali sehari."),
+      sc.enabled ? h("div", { class: "row" }, h("span", { class: "chip good" }, `Aktif. Berikutnya ${sc.next || "belum ada, pilih harinya dulu"}`), lastRun(sc.last)) : null,
+      settingsForm("/api/settings/schedule", [
+        h("div", { class: "field wide" }, tick("data-on", "1", sc.enabled, "Jalankan otomatis sesuai jadwal")),
+        field("Jam", h("input", { name: "schedule_time", type: "time", value: sc.time }), "Mengikuti jam komputer ini."),
+        field("Yang dijalankan", select("schedule_action", sc.action, [["full", "Cari dan lamar"], ["search", "Cari saja, tanpa melamar"]])),
+        h("div", { class: "field wide" }, h("span", { class: "lbl" }, "Hari"), h("div", { class: "row" },
+          ["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"].map((d) => tick("data-day", d.toLowerCase(), sc.days.includes(d.toLowerCase()), d)))),
+      ], (form) => ({ schedule_enabled: form.querySelector("[data-on]").checked, schedule_days: [...form.querySelectorAll("[data-day]:checked")].map((x) => x.value) }),
+      render,
+      (b) => !b.schedule_enabled || b.schedule_action !== "full" || confirmBox("Aktifkan lamar otomatis?", [
+        `Setiap jadwal berjalan, bot mengirim lamaran JobStreet atas namamu tanpa bertanya dulu, sampai batas ${overview.quota.cap} lamaran per 24 jam dan skor minimum ${overview.min_score}.`,
+        "Lamaran LinkedIn tetap hanya disiapkan. Kamu yang mengirimnya.",
+      ], "Aktifkan jadwal")),
+      h("div", { class: "notice" }, h("b", {}, "Supaya jadwalnya jalan"), h("ul", {},
+        h("li", {}, "Komputer menyala dan tidak sleep di jam itu. Selama bot bekerja, AutoApply mencegah komputer sleep sendiri, tapi layar laptop jangan ditutup."),
+        h("li", {}, "AutoApply tetap terbuka. Browser dashboard ini boleh ditutup."),
+        h("li", {}, "JobStreet dan LinkedIn masih login di Chrome bot. Kalau Chrome-nya tertutup, AutoApply membukanya sendiri."),
+        h("li", {}, "Kalau jamnya terlewat, bot jalan begitu AutoApply aktif lagi di hari yang sama.")))];
+  },
   ai({ ai: a }) {
     const usd = (n) => (n ? `$${n.toFixed(n < 0.1 ? 3 : 2)}` : "$0");
     const used = (u) => `${u.calls} permintaan, ${u.tokens.toLocaleString("id-ID")} token` + (u.cost ? `, sekitar ${usd(u.cost)}` : "");
@@ -656,7 +685,7 @@ const SETTINGS = {
 async function pengaturan(sub) {
   const tab = SET_TABS.some((t) => t[0] === sub) ? sub : "profil";
   const st = await api("/api/settings");
-  const need = { profil: "profile", jawaban: "screening", aturan: "screening", pencarian: "config", ai: "config" }[tab];
+  const need = { profil: "profile", jawaban: "screening", aturan: "screening", pencarian: "config", jadwal: "config", ai: "config" }[tab];
   const gaps = tab === "cv" && st.cvs.length ? (await api("/api/cv/gaps")).rows : [];
   const body = need && !st[need] ? h("div", { class: "notice bad" }, st.errors.join(" ")) : SETTINGS[tab](st, gaps);
   return [head("Pengaturan", "Tersimpan di file YAML di laptopmu. File lama dicadangkan otomatis."),

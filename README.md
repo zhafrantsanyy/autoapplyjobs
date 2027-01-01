@@ -12,9 +12,9 @@ Bot hanya bekerja selama komputernya menyala. Jadi tentukan dulu cara pakainya:
 | | Manual | Otomatis setiap hari |
 |---|---|---|
 | Dijalankan di | Laptop atau PC pribadi | Komputer yang menyala terus, atau VPS Windows |
-| Cara mulai | Kamu klik **Cari dan lamar** saat mau melamar | Jadwal menjalankannya tiap hari ([bagian 11](#11-otomatis-tiap-hari-opsional)) |
-| Komputer | Menyala dan tidak sleep sampai proses selesai, lalu boleh dimatikan | Menyala terus, tidak sleep, Chrome bot tetap terbuka dan login |
-| Pemasangan | Aplikasi Windows/Mac, atau kode sumber | Kode sumber di Windows. Aplikasi terpasang belum punya jadwal |
+| Cara mulai | Kamu klik **Cari dan lamar** saat mau melamar | Jadwal di dashboard menjalankannya ([bagian 11](#11-otomatis-tiap-hari-opsional)) |
+| Komputer | Menyala dan tidak sleep sampai proses selesai, lalu boleh dimatikan | Menyala dan tidak sleep di jam jadwal, AutoApply tetap terbuka, akun tetap login |
+| Pemasangan | Aplikasi Windows/Mac, atau kode sumber | Sama |
 | Biaya tambahan | Tidak ada | Sewa VPS, atau listrik komputer yang menyala terus |
 
 Mulailah dari manual. VPS **tidak wajib**, dan hanya berguna kalau kamu mau bot jalan tiap hari tanpa
@@ -46,7 +46,7 @@ Biarkan jendela hitamnya terbuka selama dipakai.
 | Lamaran | Yang perlu tindakanmu (kirim LinkedIn, tinjau, lamar manual), terkirim dan kabarnya, follow up, tingkat balasan per CV dan portal, gagal, unduh Excel |
 | Lowongan | Semua lowongan dengan skor, pencarian, detail, skill yang cocok dengan CV, surat lamaran, dan tombol Lewati |
 | Pertanyaan | Pertanyaan screening yang membuat bot berhenti. Jawab di sini, aturannya masuk ke `screening.yaml` |
-| Pengaturan | Isi `profile.yaml`, `screening.yaml`, `config.yaml`, unggah CV, dan lihat saran perbaikan CV |
+| Pengaturan | Isi `profile.yaml`, `screening.yaml`, `config.yaml`, atur jadwal, unggah CV, dan lihat saran perbaikan CV |
 
 Yang perlu diketahui:
 
@@ -143,7 +143,7 @@ Isi folder:
 autoapply/
 ├─ setup.bat            ← install kebutuhan (sekali saja)
 ├─ dashboard.bat        ← buka dashboard di browser
-├─ dashboard.py, dash_*.py, dashboard_ui/ ← kode dashboard
+├─ dashboard.py, dash_*.py, dashboard_ui/ ← kode dashboard (jadwal: dash_schedule.py)
 ├─ autoapply_app.py, packaging/ ← aplikasi & installer Windows
 ├─ start-chrome.bat     ← buka Chrome untuk bot
 ├─ jalan.bat            ← jalankan seluruh pipeline
@@ -495,7 +495,29 @@ linkedin_easy_apply_only: true   # utamakan lowongan LinkedIn yang bisa Easy App
 
 ## 11. Otomatis tiap hari (opsional)
 
-Windows Task Scheduler, jalankan sekali di PowerShell (ganti path):
+Di dashboard buka **Pengaturan > Jadwal**, pilih jam, hari, dan yang dijalankan (**Cari dan lamar** atau
+**Cari saja**), centang **Jalankan otomatis sesuai jadwal**, lalu Simpan. Berlaku untuk aplikasi Windows,
+aplikasi Mac, dan kode sumber.
+
+- Bot jalan paling banyak sekali sehari, selama AutoApply terbuka dan komputer menyala. Browser
+  dashboard boleh ditutup. Chrome bot yang tertutup dibuka sendiri.
+- Kalau jamnya terlewat (komputer sleep atau AutoApply tertutup), bot jalan begitu aktif lagi di hari
+  yang sama.
+- Selama bot bekerja, AutoApply mencegah komputer sleep sendiri. Menutup layar laptop tetap membuatnya sleep.
+- Hasil terakhir dan jadwal berikutnya tampil di Ringkasan.
+- **Cari dan lamar** mengirim lamaran JobStreet tanpa bertanya dulu. LinkedIn tetap hanya disiapkan.
+- Kuota dihitung 24 jam bergulir, jadi proses terjadwal menunggu kuota kemarin terbuka (paling lama 90
+  menit per lamaran) supaya setiap hari tetap bisa melamar.
+
+Supaya AutoApply terbuka sendiri setelah komputer menyala: di Windows tekan **Win+R**, ketik
+`shell:startup`, lalu taruh shortcut AutoApply (atau `dashboard.bat`) di folder itu. Di Mac tambahkan AutoApply di
+**System Settings > General > Login Items**.
+
+### Tanpa dashboard: Windows Task Scheduler
+
+Pilihan untuk kode sumber kalau dashboard tidak dibuka terus. Jangan dipakai bersamaan dengan jadwal di
+dashboard. Cara ini tidak menunggu kuota, jadi kalau kuotanya habis terpakai kemarin, hari itu bisa
+melamar lebih sedikit. Jalankan sekali di PowerShell (ganti path):
 
 ```powershell
 $folder = "$env:USERPROFILE\autoapply"
@@ -514,10 +536,10 @@ dijalankan otomatis oleh Task Scheduler.
 ### Di VPS
 
 Pakai VPS **Windows** dengan layar desktop (Remote Desktop), karena bot butuh jendela Chrome sungguhan.
-Langkahnya sama seperti di laptop: bagian 1 sampai 8, lalu jadwal di atas. Yang berbeda:
+Langkahnya sama seperti di laptop: pasang, isi pengaturan, login, lalu nyalakan jadwal di dashboard. Yang berbeda:
 
-- Selesai mengatur, **tutup jendela Remote Desktop saja, jangan Sign out**. Sign out menutup Chrome bot.
-- Setelah VPS restart, masuk lagi lalu buka Chrome bot dengan `start-chrome.bat`.
+- Selesai mengatur, **tutup jendela Remote Desktop saja, jangan Sign out**. Sign out menutup AutoApply dan Chrome bot.
+- Setelah VPS restart, masuk lagi lewat Remote Desktop supaya AutoApply bisa terbuka.
 - JobStreet dan LinkedIn bisa lebih sering meminta verifikasi, karena login datang dari alamat IP pusat data.
 - CV, data pribadi, dan sesi login akunmu tersimpan di VPS itu. Pakai password kuat dan penyedia tepercaya.
 

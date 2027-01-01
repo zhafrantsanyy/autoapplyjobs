@@ -19,6 +19,7 @@ import yaml
 
 import ai
 import core
+import dash_schedule
 
 KEEP_BACKUPS = 10
 PORTALS = ("linkedin", "dealls", "kalibrr", "karirhub", "himalayas")
@@ -324,6 +325,23 @@ def save_config(form: dict) -> bool:
     if delay is not None and str(delay) != str(current.get("linkedin_request_delay")):
         ch["linkedin_request_delay"] = _number(delay, "Jeda LinkedIn", MIN_LINKEDIN_DELAY, 600)
     return _apply_keys("config.yaml", ch)
+
+
+# ------------------------------------------------------------------ jadwal
+def save_schedule(form: dict) -> bool:
+    at = dash_schedule.parse_time(form.get("schedule_time"))
+    if not at:
+        raise SettingsError("Jam harus diisi, contoh 09:00")
+    picked = _items(form.get("schedule_days"), "Hari")
+    for day in picked:
+        _choice(day, "Hari", dash_schedule.DAYS)
+    enabled = form.get("schedule_enabled") is True
+    if enabled and not picked:
+        raise SettingsError("Pilih minimal satu hari")
+    return _apply_keys("config.yaml", {
+        "schedule_enabled": enabled, "schedule_time": at,
+        "schedule_days": [d for d in dash_schedule.DAYS if d in picked],
+        "schedule_action": _choice(form.get("schedule_action"), "Yang dijalankan", dash_schedule.ACTIONS)})
 
 
 # ------------------------------------------------------------------ AI (config.yaml + file key)

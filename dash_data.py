@@ -169,7 +169,7 @@ def daily_submitted(conn, days: int = 14, now: datetime | None = None) -> list[d
     return [{"day": d, "n": n} for d, n in counts.items()]
 
 
-def _load(fn) -> dict:
+def load_or_empty(fn) -> dict:
     """Isi YAML, atau {} kalau filenya rusak (dilaporkan lewat problems())."""
     try:
         return fn()
@@ -178,7 +178,7 @@ def _load(fn) -> dict:
 
 
 def overview(conn) -> dict:
-    cfg = _load(core.load_config)
+    cfg = load_or_empty(core.load_config)
     min_score = core.min_score(cfg)
     one = lambda sql, *a: conn.execute(sql, a).fetchone()[0]  # noqa: E731
     ready = sum(not core.already_processed(conn, "jobstreet", r["job_id"]) for r in conn.execute(
@@ -253,7 +253,7 @@ def job_detail(conn, portal: str, job_id: str) -> dict | None:
                              "status", "reason")},
         "cv": r["cv_id"] or "", "url": _safe_job_url(r),
         "description": r["description"] or r["snippet"] or "",
-        "skills": tailor.SkillMatcher(_load(core.load_profile).get("skills")).compare(
+        "skills": tailor.SkillMatcher(load_or_empty(core.load_profile).get("skills")).compare(
             score.job_text(dict(r)), cv["text"] or "") if cv else None,
         "letter": letter.read_text(encoding="utf-8").split("---", 1)[-1].strip() if letter.exists() else "",
         "history": [{"id": h["id"], "time": tracker.wkt(h["applied_at"]),
@@ -273,7 +273,7 @@ def actions(conn) -> list[dict]:
     out = sorted((_application(r) for r in rows),
                  key=lambda a: (ACTION_RESULTS.index(a["result"]), -(a["score"] or 0)))
     seen = {(a["portal"], a["job_id"]) for a in out}
-    min_manual = max(MIN_MANUAL_SCORE, core.min_score(_load(core.load_config)))
+    min_manual = max(MIN_MANUAL_SCORE, core.min_score(load_or_empty(core.load_config)))
     for r in manual_list.pick_manual(conn, min_manual, limit=30):
         if (r["portal"], r["job_id"]) in seen:
             continue

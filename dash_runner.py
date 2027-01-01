@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 from collections import deque
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 
 import ai
@@ -64,6 +65,8 @@ DRY_RUN = Step("dry_run", "Uji coba isi 1 formulir tanpa mengirim",
                ("batch_apply.py", "--limit", "1", "--dry-run"), chrome=True)
 # langkah yang membaca antrean lowongan sekali di awal lalu mengolahnya
 APPLYING = ("batch_apply", "linkedin_queue", "approve")
+# proses terjadwal: menit paling lama menunggu kuota kemarin terbuka (lihat batch_apply.py)
+WAIT_QUOTA = ("--wait-quota", "90")
 
 
 # skrip yang boleh dijalankan lewat `AutoApply.exe --run` (dipakai autoapply_app.py)
@@ -92,13 +95,17 @@ def _with_portals(steps: tuple[Step, ...], cfg: dict) -> list[Step]:
     return out
 
 
-def plan(action: str, cfg: dict, job_id: str = "") -> tuple[str, list[Step]]:
+def plan(action: str, cfg: dict, job_id: str = "", unattended: bool = False) -> tuple[str, list[Step]]:
     """Terjemahkan aksi tombol → (judul, langkah). KeyError bila aksi tidak dikenal.
 
     job_id hanya untuk approve (satu ID) dan approve_many (beberapa ID dipisah koma).
+    unattended = dijalankan jadwal, tanpa pengguna di depan komputer.
     """
     if action == "full":
-        return "Cari dan lamar", _with_portals(PIPELINE, cfg)
+        steps = _with_portals(PIPELINE, cfg)
+        if unattended:
+            steps = [replace(s, args=s.args + WAIT_QUOTA) if s.id == "batch_apply" else s for s in steps]
+        return "Cari dan lamar", steps
     if action == "search":
         cut = next(i for i, s in enumerate(PIPELINE) if s.id == "batch_apply")
         return "Cari saja, tanpa melamar", _with_portals(PIPELINE[:cut], cfg)
@@ -114,6 +121,28 @@ def plan(action: str, cfg: dict, job_id: str = "") -> tuple[str, list[Step]]:
     single = {s.id: s for s in _with_portals((*PIPELINE, CV_SCAN, DRY_RUN), cfg)}
     step = single[action]
     return step.label, [step]
+
+
+@contextmanager
+def keep_awake():
+    """Cegah komputer sleep sendiri selama bot bekerja. Menutup layar laptop tetap membuatnya sleep."""
+    helper = None
+    try:
+        if os.name == "nt":
+            import ctypes
+            ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)     # CONTINUOUS | SYSTEM_REQUIRED
+        elif sys.platform == "darwin":
+            helper = subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())])
+    except (OSError, AttributeError):
+        pass
+    try:
+        yield
+    finally:
+        if os.name == "nt":
+            ctypes.windll.kernel32.SetThreadExecutionState(0x80000000)
+        if helper is not None:
+            helper.terminate()
+            helper.wait()
 
 
 class Runner:
@@ -148,7 +177,8 @@ class Runner:
             return self._step.id if self._step else ""
 
     # ---------------------------------------------------------------- kontrol
-    def start(self, title: str, steps: list[Step]) -> bool:
+    def start(self, title: str, steps: list[Step], done=None) -> bool:
+        """done(hasil) dipanggil setelah semua langkah selesai."""
         with self._lock:
             if self._state["running"]:
                 return False
@@ -159,7 +189,7 @@ class Runner:
                 "started": core.now_iso(), "finished": None,
                 "steps": [{"id": s.id, "label": s.label, "status": "pending"} for s in steps],
             }
-            self._thread = threading.Thread(target=self._run, args=(steps,), daemon=True)
+            self._thread = threading.Thread(target=self._work, args=(steps, done), daemon=True)
             self._thread.start()
             return True
 
@@ -197,7 +227,13 @@ class Runner:
         if step.stop == "any" or (step.stop == "gap" and self._last_line.startswith("jeda ")):
             proc.terminate()
 
-    def _run(self, steps: list[Step]) -> None:
+    def _work(self, steps: list[Step], done) -> None:
+        with keep_awake():
+            result = self._run(steps)
+        if done is not None:
+            done(result)
+
+    def _run(self, steps: list[Step]) -> str:
         result = "ok"
         failed_portals: set[str] = set()
         try:
@@ -238,6 +274,7 @@ class Runner:
                     elif s["status"] == "pending":
                         s["status"] = "skipped"
                 self._state.update(running=False, stopping=False, result=result, finished=core.now_iso())
+        return result
 
     def _run_step(self, step: Step) -> int:
         self._emit(f"=== {step.label} ===")

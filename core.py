@@ -506,6 +506,17 @@ def submitted_last_24h(conn: sqlite3.Connection, portal: str | None = None) -> i
     return int(row[0] or 0) if row else 0
 
 
+def quota_frees_at(conn: sqlite3.Connection, cap: int) -> datetime | None:
+    """Kapan kuota 24 jam terbuka lagi minimal satu, kalau sekarang habis."""
+    since = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat(timespec="seconds")
+    rows = conn.execute("SELECT applied_at FROM applications WHERE applied_at >= ?"
+                        " AND result IN ('submitted','submit_unconfirmed') ORDER BY applied_at", (since,)).fetchall()
+    if cap < 1 or len(rows) < cap:
+        return None
+    at = datetime.fromisoformat(rows[len(rows) - cap][0])
+    return (at if at.tzinfo else at.replace(tzinfo=timezone.utc)) + timedelta(hours=24)
+
+
 def remaining_quota(conn: sqlite3.Connection, cfg: dict, portal: str | None = None) -> int:
     return max(0, daily_cap(cfg) - submitted_last_24h(conn, portal))
 

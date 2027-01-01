@@ -43,3 +43,10 @@ ai_letters: false            # tulis surat lamaran
 ai_model: opencode-go/deepseek-v4.1-flash
 ai_fallback: ""              # model cadangan, mis. opencode/deepseek-v4.1-flash; kosong = tidak ada
 ai_daily_limit: 10           # maksimal lowongan yang dinilai, dan surat yang ditulis, per 24 jam
+
+# Jadwal otomatis. Atur dari dashboard: Pengaturan > Jadwal. Hanya jalan selama AutoApply terbuka
+# dan komputer menyala (tidak sleep). Jam mengikuti jam komputer.
+schedule_enabled: false
+schedule_time: "09:00"
+schedule_days: [senin, selasa, rabu, kamis, jumat, sabtu, minggu]
+schedule_action: full        # full = cari dan lamar; search = cari saja
