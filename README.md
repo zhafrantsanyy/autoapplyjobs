@@ -1,9 +1,22 @@
 # AutoApply — Lamaran Kerja Otomatis (JobStreet + LinkedIn)
 
-Repo: <https://github.com/zhafrantsanyy/autoapplyjobs>
-
 Bot yang mencari lowongan di **JobStreet** dan **LinkedIn**, mencocokkannya dengan
 CV kamu, membuat surat lamaran, lalu melamar otomatis.
+
+## Unduh
+
+| Laptop | File |
+|---|---|
+| Windows 10 / 11 | [**AutoApply-Setup.exe**](https://github.com/zhafrantsanyy/autoapplyjobs/releases/latest/download/AutoApply-Setup.exe) |
+| Mac dengan chip M1 ke atas | [**AutoApply-Mac-AppleSilicon.dmg**](https://github.com/zhafrantsanyy/autoapplyjobs/releases/latest/download/AutoApply-Mac-AppleSilicon.dmg) |
+| Mac Intel | [**AutoApply-Mac-Intel.dmg**](https://github.com/zhafrantsanyy/autoapplyjobs/releases/latest/download/AutoApply-Mac-Intel.dmg) |
+
+Cek jenis Mac di menu Apple > **About This Mac**. Semua versi butuh Google Chrome. Cara memasang:
+[Aplikasi Windows](#aplikasi-windows) atau [Aplikasi Mac](#aplikasi-mac). Panduan bergambar:
+[Panduan-AutoApply.pdf](docs/Panduan-AutoApply.pdf). Yang baru di tiap versi: [halaman rilis](https://github.com/zhafrantsanyy/autoapplyjobs/releases/latest).
+
+**Baca sebelum memakai:** JobStreet dan LinkedIn melarang otomasi, jadi akunmu bisa dibatasi dan risikonya
+kamu tanggung sendiri. Lamaran dikirim atas namamu. Lihat [bagian 14](#14-etika--risiko-baca-sebelum-dipakai).
 
 ## Pilih dulu: manual atau otomatis penuh
 
@@ -24,9 +37,7 @@ Otomatis penuh pun tetap butuh kamu sesekali: lamaran LinkedIn menunggu persetuj
 baru perlu dijawab, dan login ulang atau captcha harus diselesaikan sendiri. Yang terkirim tanpa
 persetujuan satu per satu hanya lamaran JobStreet.
 
-**Cara termudah: pasang aplikasinya.** Buka `AutoApply-Setup.exe` (Windows) atau
-file `.dmg` (Mac), lalu ikuti langkahnya. Tidak perlu memasang Python; yang dibutuhkan hanya Google Chrome.
-Lihat [Aplikasi Windows](#aplikasi-windows) atau [Aplikasi Mac](#aplikasi-mac).
+**Cara termudah: pasang aplikasinya** dari tabel Unduh di atas. Tidak perlu memasang Python.
 
 **Dari kode sumber:** jalankan `setup.bat` sekali, lalu
 double-click **`dashboard.bat`**. Semua langkah di bawah (isi profil, unggah CV,
@@ -88,7 +99,7 @@ Kalau port 8765 terpakai aplikasi lain, dashboard otomatis memakai port berikutn
 Isian, CV, dan riwayat lamaran tersimpan di `%LOCALAPPDATA%\AutoApply`, terpisah dari
 programnya, jadi aman saat memasang versi baru atau uninstall.
 
-**Membagikan ke teman:** kirim file `AutoApply-Setup.exe` atau `.dmg` saja. Jangan mengirim folder
+**Membagikan ke teman:** kirim tautan halaman ini, atau file `AutoApply-Setup.exe` / `.dmg` saja. Jangan mengirim folder
 AutoApply yang sudah kamu pakai, karena isinya data pribadimu.
 
 **Membuat installer baru:** GitHub Actions ("Aplikasi Windows dan Mac") membangun dan menguji
