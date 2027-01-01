@@ -115,6 +115,25 @@ try:
     call("/api/run", {"action": "linkedin_probe"})
     assert "memeriksa 0 lowongan" in finish("sambung ke Chrome")
     if MAC:
+        # Chrome di Mac tetap hidup setelah jendelanya ditutup; dashboard harus bisa memulihkannya
+        cdp = "http://127.0.0.1:9222"
+        for t in json.loads(web.open(cdp + "/json/list", timeout=5).read()):
+            if t["type"] == "page":
+                web.open(f"{cdp}/json/close/{t['id']}", timeout=5).close()
+        wait(lambda: not call("/api/overview")["chrome"], "jendela tertutup masih dianggap terhubung")
+        web.open(cdp + "/json/version", timeout=5).close()       # prosesnya masih hidup
+        time.sleep(5)
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as pw:
+            try:
+                pw.chromium.connect_over_cdp(cdp, timeout=20000)
+                print("tanpa jendela: tersambung")
+            except Exception as exc:  # noqa: BLE001
+                print("tanpa jendela:", str(exc).splitlines()[0])
+        print(call("/api/chrome", {})["message"])
+        wait(lambda: call("/api/overview")["chrome"], "jendela Chrome bot tidak terbuka lagi")
+        call("/api/run", {"action": "linkedin_probe"})
+        assert "memeriksa 0 lowongan" in finish("sambung lagi ke Chrome")
         launch()                                 # klik ikon lagi saat masih berjalan
         time.sleep(4)
         assert call("/api/overview")["background"], "tombol Tutup harus tampil di Mac"

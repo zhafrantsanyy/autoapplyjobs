@@ -38,7 +38,7 @@ STATIC = {
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
 }
-CDP_URL = "http://127.0.0.1:9222/json/version"
+CDP_URL = "http://127.0.0.1:9222/json/list"
 APP_ID = "autoapply-dashboard"
 LOGIN_PAGES = ("https://id.jobstreet.com", "https://www.linkedin.com/login")
 DEFAULT_PORT = 8765
@@ -59,10 +59,15 @@ class ApiError(Exception):
 
 
 def chrome_ready() -> bool:
+    """Chrome bot hidup dan punya jendela.
+
+    Di Mac, Chrome tetap hidup setelah semua jendelanya ditutup: port-nya menjawab, tapi
+    bot tidak bisa memakainya sampai ada jendela lagi.
+    """
     try:
         with _LOCAL.open(CDP_URL, timeout=1) as r:
-            return r.status == 200
-    except (OSError, ValueError):
+            return any(t.get("type") == "page" for t in json.loads(r.read()))
+    except (OSError, ValueError, AttributeError, TypeError):
         return False
 
 
@@ -87,6 +92,7 @@ def open_chrome() -> str:
     exe = chrome_path()
     if exe is None:
         raise ApiError(409, "Google Chrome tidak ditemukan. Pasang Chrome dulu, lalu coba lagi.")
+    # kalau Chrome-nya masih hidup tanpa jendela, perintah ini membuka jendela baru di sana.
     # lepas dari jendela dashboard: menutup dashboard tidak ikut menutup Chrome
     detach = ({"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP}
               if os.name == "nt" else {"start_new_session": True})

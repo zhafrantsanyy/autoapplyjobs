@@ -522,6 +522,18 @@ def remaining_quota(conn: sqlite3.Connection, cfg: dict, portal: str | None = No
 
 
 # ------------------------------------------------------------------ tab Chrome
+def connect_chrome(pw, cdp: str):
+    """Sambungkan ke Chrome bot; kalau gagal, berhenti dengan pesan yang bisa ditindaklanjuti."""
+    try:
+        return pw.chromium.connect_over_cdp(cdp, timeout=20000)
+    except Exception as exc:  # noqa: BLE001
+        # "Browser context management is not supported" = Chrome hidup tanpa profil yang terbuka,
+        # mis. di Mac setelah semua jendelanya ditutup
+        raise SystemExit("Tidak bisa tersambung ke Chrome bot. Jendelanya mungkin tertutup.\n"
+                         "Klik Buka Chrome bot di dashboard (atau start-chrome.bat), lalu jalankan lagi.\n"
+                         f"Detail: {(str(exc).splitlines() or [''])[0][:200]}") from None
+
+
 def open_tab(browser):
     """Tab baru di latar belakang Chrome bot.
 
