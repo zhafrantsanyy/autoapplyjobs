@@ -540,8 +540,8 @@ def connect_chrome(pw, cdp: str):
         return pw.chromium.connect_over_cdp(cdp, timeout=20000)
     except Exception as exc:  # noqa: BLE001
         # "Browser context management is not supported" = yang menjawab tidak punya profil browser
-        # yang bisa dipakai. Pemicunya belum diketahui: menutup semua jendela Chrome di Mac saja
-        # tidak menimbulkannya (lihat packaging/smoke_test.py)
+        # yang bisa dipakai. Terjadi di Mac setelah semua jendela Chrome bot ditutup (tidak selalu;
+        # diuji di packaging/smoke_test.py)
         raise SystemExit("Tidak bisa tersambung ke Chrome bot.\n"
                          "Tutup Chrome bot sepenuhnya (Mac: Cmd+Q), klik Buka Chrome bot di dashboard"
                          " (atau start-chrome.bat), lalu jalankan lagi.\n"

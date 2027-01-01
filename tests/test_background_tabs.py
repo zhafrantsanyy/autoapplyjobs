@@ -119,3 +119,39 @@ def test_linkedin_submit_works_in_minimized_window(chrome, tmp_path, monkeypatch
     assert li.cmd_approve(chrome, conn, "123456", cfg={"daily_apply_limit": 5}) == 0
     assert core.processed_result(conn, "linkedin", "123456") == "submitted"
     assert _state(first) == "minimized"
+
+
+def _front_app() -> str:
+    """Aplikasi yang sedang di depan di Mac (lsappinfo tidak butuh izin Accessibility)."""
+    def info(*args):
+        return subprocess.run(["lsappinfo", *args], capture_output=True, text=True, check=True).stdout
+
+    return info("info", "-only", "name", info("front").strip())
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="khusus Mac")
+@pytest.mark.parametrize("state", ["normal", "minimized"])
+def test_bot_never_takes_focus_on_mac(chrome, tmp_path, state):
+    """Pengguna bekerja di aplikasi lain; bot membuka, mengisi, memotret, dan menutup tab."""
+    ctx = chrome.contexts[0]
+    first = ctx.pages[0] if ctx.pages else ctx.wait_for_event("page")
+    if state == "minimized":
+        first.context.new_cdp_session(first).send("Browser.setWindowBounds", {
+            "windowId": _window(first)["windowId"], "bounds": {"windowState": "minimized"}})
+        first.wait_for_timeout(1500)
+    subprocess.run(["open", "-a", "Finder"], check=True)
+    first.wait_for_timeout(1500)
+    assert "Finder" in _front_app()
+    for i in range(3):
+        page = core.open_tab(chrome)
+        seen = [_front_app()]
+        page.goto(FORM)
+        page.fill("#a", "x")
+        page.click("button", timeout=8000)
+        seen.append(_front_app())
+        core.capture(page, tmp_path / f"{i}.png")
+        page.close()
+        first.wait_for_timeout(700)
+        seen.append(_front_app())
+        assert all("Finder" in s for s in seen), seen
+        assert _state(first) == state
