@@ -15,9 +15,10 @@ import dash_settings as settings
 import followup
 import jobstreet_apply as jsa
 import manual_list
+import outcomes
 import score
+import tailor
 import tracker
-from dash_runner import MIN_SCORE
 
 # hasil yang masih menunggu tindakan pengguna
 ACTION_RESULTS = ("queued", "needs_review", "submit_unconfirmed", "external_site")
@@ -28,16 +29,25 @@ REQUEUE_RESULTS = {
     "linkedin": ("queued", "needs_review"),
 }
 PAGE_SIZE = 50
+MIN_MANUAL_SCORE = 58       # lamar manual makan waktu, jadi hanya yang skornya tinggi
 
 # hasil terakhir per lowongan (draft surat bukan lamaran)
 _LATEST = (
     "SELECT a.id, a.portal, a.job_id, a.applied_at, a.cv_path, a.result, a.evidence,"
-    " j.title, j.company, j.location, j.score, j.status AS job_status, j.url AS job_url"
+    " j.title, j.company, j.location, j.score, j.status AS job_status, j.url AS job_url,"
+    " o.replied_at, o.interview_at, o.rejected_at, o.followups, o.followed_at"
     " FROM applications a"
     " JOIN (SELECT MAX(id) AS id FROM applications WHERE result != 'draft'"
     "       GROUP BY portal, job_id) last ON last.id = a.id"
     " LEFT JOIN jobs j ON j.portal = a.portal AND j.job_id = a.job_id"
+    " LEFT JOIN outcomes o ON o.portal = a.portal AND o.job_id = a.job_id"
 )
+# kabar setelah melamar: aksi tombol → (tahap, pesan)
+OUTCOME_ACTIONS = {
+    "no_reply": ("", "Dicatat: belum ada kabar"),
+    **{k: (k, f"Dicatat: {v.lower()}") for k, v in outcomes.STAGES.items()},
+}
+FOLLOWUP_ACTIONS = ("followed_up", "undo_followup")
 
 
 class ActionError(ValueError):
@@ -70,6 +80,8 @@ def _application(row) -> dict:
         "label": tracker.TAMPIL.get(row["result"], row["result"]),
         "url": _safe_job_url(row), "shot": evidence_path(row["evidence"]) is not None,
         "can_requeue": row["result"] in REQUEUE_RESULTS.get(row["portal"], ()),
+        "outcome": outcomes.current(row), "followups": row["followups"] or 0,
+        "followed": tracker.wkt(row["followed_at"])[:10],
     }
 
 
@@ -157,15 +169,21 @@ def daily_submitted(conn, days: int = 14, now: datetime | None = None) -> list[d
     return [{"day": d, "n": n} for d, n in counts.items()]
 
 
-def overview(conn) -> dict:
+def load_or_empty(fn) -> dict:
+    """Isi YAML, atau {} kalau filenya rusak (dilaporkan lewat problems())."""
     try:
-        cfg = core.load_config()
-    except Exception:  # noqa: BLE001  # YAML rusak dilaporkan lewat problems()
-        cfg = {}
+        return fn()
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def overview(conn) -> dict:
+    cfg = load_or_empty(core.load_config)
+    min_score = core.min_score(cfg)
     one = lambda sql, *a: conn.execute(sql, a).fetchone()[0]  # noqa: E731
     ready = sum(not core.already_processed(conn, "jobstreet", r["job_id"]) for r in conn.execute(
         "SELECT job_id FROM jobs WHERE portal='jobstreet' AND status='scored' AND cv_id IS NOT NULL"
-        " AND score >= ?", (MIN_SCORE,)).fetchall())
+        " AND score >= ?", (min_score,)).fetchall())
     cap, used = core.daily_cap(cfg), core.submitted_last_24h(conn)
     cvs = cv_files(conn)
     return {
@@ -174,14 +192,14 @@ def overview(conn) -> dict:
         "quota": {"cap": cap, "used": used, "remaining": max(0, cap - used)},
         "jobs_total": one("SELECT COUNT(*) FROM jobs"),
         "jobs_matched": one("SELECT COUNT(*) FROM jobs WHERE status IN ('scored','applied')"
-                            " AND cv_id IS NOT NULL AND score >= ?", MIN_SCORE),
+                            " AND cv_id IS NOT NULL AND score >= ?", min_score),
         "ready": ready,
         "submitted": one("SELECT COUNT(*) FROM (SELECT DISTINCT portal, job_id FROM applications"
                          " WHERE result='submitted')"),
         "actions": len(actions(conn)),
         "questions": len(open_questions()),
         "daily": daily_submitted(conn),
-        "min_score": MIN_SCORE,
+        "min_score": round(min_score),
     }
 
 
@@ -229,11 +247,14 @@ def job_detail(conn, portal: str, job_id: str) -> dict | None:
     letter = _letter_path(portal, job_id)
     history = conn.execute("SELECT * FROM applications WHERE portal=? AND job_id=? ORDER BY id DESC",
                            (portal, job_id)).fetchall()
+    cv = conn.execute("SELECT text FROM cvs WHERE cv_key=?", (r["cv_id"],)).fetchone()
     return {
         **{k: r[k] for k in ("portal", "job_id", "title", "company", "location", "salary", "score",
                              "status", "reason")},
         "cv": r["cv_id"] or "", "url": _safe_job_url(r),
         "description": r["description"] or r["snippet"] or "",
+        "skills": tailor.SkillMatcher(load_or_empty(core.load_profile).get("skills")).compare(
+            score.job_text(dict(r)), cv["text"] or "") if cv else None,
         "letter": letter.read_text(encoding="utf-8").split("---", 1)[-1].strip() if letter.exists() else "",
         "history": [{"id": h["id"], "time": tracker.wkt(h["applied_at"]),
                      "label": "Surat dibuat" if h["result"] == "draft"
@@ -252,7 +273,8 @@ def actions(conn) -> list[dict]:
     out = sorted((_application(r) for r in rows),
                  key=lambda a: (ACTION_RESULTS.index(a["result"]), -(a["score"] or 0)))
     seen = {(a["portal"], a["job_id"]) for a in out}
-    for r in manual_list.pick_manual(conn, limit=30):
+    min_manual = max(MIN_MANUAL_SCORE, core.min_score(load_or_empty(core.load_config)))
+    for r in manual_list.pick_manual(conn, min_manual, limit=30):
         if (r["portal"], r["job_id"]) in seen:
             continue
         out.append({"id": None, "portal": r["portal"], "job_id": r["job_id"], "title": r["title"] or "",
@@ -278,19 +300,16 @@ def applications(conn, kind: str = "") -> list[dict]:
 def followups(conn, days: int = 7) -> list[dict]:
     profile = core.load_profile()
     lang = str(profile.get("cover_letter_language") or "id")
-    rows = conn.execute(
-        "SELECT a.portal, a.job_id, a.applied_at, j.title, j.company, j.url"
-        " FROM applications a LEFT JOIN jobs j ON j.portal=a.portal AND j.job_id=a.job_id"
-        " WHERE a.result='submitted'").fetchall()
     out = []
-    for r in followup.due_followups(rows, days=days)[:50]:
+    for r in followup.due_followups(followup.waiting(conn), days=days)[:50]:
         text = followup.template(r, lang)
         name, phone, email = (str(profile.get(k) or "") for k in ("nama", "telepon", "email"))
         if name and not core.is_placeholder(name):
             text = re.sub(r"\[(?:Nama Anda|Your name)\]", lambda _m: name, text)
             text = re.sub(r"\[(?:Telepon|Phone) / Email\]", lambda _m: f"{phone} / {email}", text)
         out.append({"portal": r["portal"], "job_id": r["job_id"], "title": r["title"] or "",
-                    "company": r["company"] or "", "days": r["days_since_applied"], "text": text})
+                    "company": r["company"] or "", "days": r["days_since_applied"], "text": text,
+                    "followups": r["followups"]})
     return out
 
 
@@ -330,6 +349,18 @@ def job_action(conn, portal: str, job_id: str, action: str) -> str:
         core.clear_results(conn, portal, job_id, allowed)
         msg = ("Masuk antrean lagi. Klik Siapkan LinkedIn di Ringkasan untuk mengisi ulang formulirnya"
                if portal == "linkedin" else "Masuk antrean lagi. Akan dicoba di proses lamar berikutnya")
+    elif action in OUTCOME_ACTIONS or action in FOLLOWUP_ACTIONS:
+        if not core.has_submitted(conn, portal, job_id):
+            raise ActionError("Lowongan ini belum tercatat terkirim")
+        if action == "followed_up":
+            outcomes.add_followup(conn, portal, job_id)
+            msg = "Dicatat: sudah di-follow up"
+        elif action == "undo_followup":
+            outcomes.undo_followup(conn, portal, job_id)
+            msg = "Catatan follow up dibatalkan"
+        else:
+            stage, msg = OUTCOME_ACTIONS[action]
+            outcomes.set_stage(conn, portal, job_id, stage)
     else:
         raise ActionError("Aksi tidak dikenal")
     conn.commit()

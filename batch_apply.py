@@ -2,7 +2,7 @@
 """Batch apply JobStreet untuk semua lowongan yang match CV.
 
 Aturan:
-- hanya status='scored', punya cv_id, skor >= --min-score (default 60)
+- hanya status='scored', punya cv_id, skor >= --min-score (default: min_apply_score di config.yaml)
 - tidak mengulang lowongan yang sudah diproses (ada di tabel applications);
   pakai --retry-failed untuk mencoba ulang yang gagal karena error teknis
 - batas harian dari config.yaml (daily_apply_limit, dihitung 24 jam, semua portal)
@@ -19,9 +19,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import random
 import sqlite3
 import time
+from datetime import datetime, timezone
 
 from playwright.sync_api import sync_playwright
 
@@ -68,14 +70,39 @@ def _open_page(pw, browser, cdp: str, attempts: int = 6):
     return browser, None
 
 
+def wait_for_quota(conn, cap: int, minutes: int, attempts: int) -> int:
+    """Sisa kuota; kalau habis, tunggu sampai terbuka lagi selama tidak lebih dari `minutes`.
+
+    Kuota dihitung 24 jam bergulir. Tanpa menunggu, jadwal di jam yang sama setiap hari
+    selalu bertemu lamaran kemarin dan hanya melamar penuh selang sehari.
+    """
+    free = cap - submitted_today(conn)
+    if free > 0:
+        return free
+    at = core.quota_frees_at(conn, cap)
+    secs = math.ceil((at - datetime.now(timezone.utc)).total_seconds()) + 2 if at else None
+    if secs is None or secs > minutes * 60:
+        return 0
+    if secs > 0:
+        print(f"progres {attempts}/{cap}, menunggu kuota sampai {at.astimezone():%H:%M}")
+        # diawali "jeda" supaya dashboard tahu aman dihentikan di sini
+        print(f"jeda {secs}s menunggu kuota 24 jam…")
+        time.sleep(secs)
+        print(f"progres {attempts}/{cap}")
+    return max(0, cap - submitted_today(conn))
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--limit", type=int, default=None,
                     help="maksimal per run; default = sisa kuota harian dari config")
-    ap.add_argument("--min-score", type=float, default=60)
+    ap.add_argument("--min-score", type=float, default=None,
+                    help="default: min_apply_score di config.yaml")
     ap.add_argument("--min-gap", type=int, default=45)
     ap.add_argument("--max-gap", type=int, default=120)
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--wait-quota", type=int, default=0, metavar="MENIT",
+                    help="kalau kuota habis, tunggu sampai terbuka selama paling lama MENIT per lamaran")
     ap.add_argument("--retry-failed", action="store_true",
                     help="coba ulang lowongan yang sebelumnya gagal teknis")
     ap.add_argument("--retry-review", action="store_true",
@@ -88,6 +115,7 @@ def main() -> int:
         ap.error("--min-gap harus >= 0 dan tidak lebih besar dari --max-gap")
 
     cfg = core.load_config()
+    min_score = core.min_score(cfg) if args.min_score is None else args.min_score
     screen = core.load_screen()
     profile = core.load_profile()
     # --dry-run hanya mengisi formulir tanpa submit, jadi boleh melihat antrean
@@ -105,12 +133,14 @@ def main() -> int:
     rows = conn.execute(
         "SELECT * FROM jobs WHERE portal='jobstreet' AND status='scored' AND cv_id IS NOT NULL"
         " AND score >= ? ORDER BY score DESC",
-        (args.min_score,),
+        (min_score,),
     ).fetchall()
     queue = [r for r in rows
              if not already_applied(conn, r["job_id"], args.retry_failed, args.retry_review)]
     print(f"kandidat match: {len(rows)} | belum diproses: {len(queue)}")
-    if not queue or want <= 0:
+    # tanpa batas dari --limit; percobaan tetap dibatasi sebanyak kuota sehari
+    waiting = args.wait_quota > 0 and args.limit is None and not args.dry_run
+    if not queue or (want <= 0 and not waiting):
         print("tidak ada yang perlu dilamar")
         return 0
 
@@ -122,7 +152,11 @@ def main() -> int:
         browser = pw.chromium.connect_over_cdp(args.cdp, timeout=20000)
         for row in queue:
             if attempts >= want:
-                break
+                more = (wait_for_quota(conn, daily_cap, args.wait_quota, attempts)
+                        if waiting and attempts < daily_cap else 0)
+                if more <= 0:
+                    break
+                want = min(daily_cap, attempts + more)
             job_id = row["job_id"]
             title = row["title"] or ""
             company = row["company"] or ""

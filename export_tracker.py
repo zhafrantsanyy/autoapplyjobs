@@ -25,12 +25,13 @@ def main() -> None:
 
     ws.append(tracker.HEADERS)
 
-    for i, (portal, job_id, at, cv, result, title, company, loc, url, score) in enumerate(rows, 1):
+    for i, row in enumerate(rows, 1):
+        portal, _job_id, at, cv, result, title, company, loc, url, score = row[:10]
         ws.append([
             i, tracker.wkt(at), tracker.safe_text(portal), tracker.safe_text(company),
             tracker.safe_text(title), tracker.safe_text(loc), tracker.safe_text(score), tracker.safe_text(cv),
             tracker.safe_text(tracker.TAMPIL.get(result, result)),
-            tracker.safe_text(tracker.TAHAP.get(result, "-")),
+            tracker.safe_text(tracker.tahap(row)),
             tracker.safe_url(url), "",
         ])
 

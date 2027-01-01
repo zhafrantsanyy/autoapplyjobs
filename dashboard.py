@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -29,6 +30,7 @@ import dash_data as data
 import dash_settings as settings
 import export_tracker
 from dash_runner import APPLYING, Runner, plan
+from dash_schedule import Scheduler
 
 UI = core.APP_DIR / "dashboard_ui"
 STATIC = {
@@ -44,6 +46,7 @@ PORTS = range(DEFAULT_PORT, DEFAULT_PORT + 10)
 # diisi "1" kalau berjalan tanpa jendela (aplikasi Mac): dashboard menampilkan tombol Tutup
 BACKGROUND_ENV = "AUTOAPPLY_BACKGROUND"
 MAX_JSON = 1_000_000
+CHROME_WAIT = 60        # detik
 MAX_CV = 20_000_000
 # koneksi ke localhost tidak boleh lewat proxy sistem
 _LOCAL = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -94,6 +97,23 @@ def open_chrome() -> str:
             "lalu minimize saja (jangan ditutup)")
 
 
+def prepare_unattended(steps) -> str:
+    """Siapkan proses terjadwal. Return alasan kalau tidak bisa dijalankan, atau ''."""
+    if any(s.preflight for s in steps) and data.problems():
+        return "Pengaturan belum lengkap"
+    if not any(s.chrome for s in steps) or chrome_ready():
+        return ""
+    try:
+        open_chrome()
+    except (ApiError, OSError) as exc:
+        return str(exc)
+    for _ in range(CHROME_WAIT):
+        time.sleep(1)
+        if chrome_ready():
+            return ""
+    return "Chrome bot tidak bisa dibuka"
+
+
 class Server(ThreadingHTTPServer):
     daemon_threads = True
     # di Windows, SO_REUSEADDR membolehkan dua server di port yang sama
@@ -103,6 +123,7 @@ class Server(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", port), Handler)
         self.token = secrets.token_urlsafe(24)
         self.runner = Runner()
+        self.scheduler = Scheduler(self.runner, prepare_unattended)
         self.hosts = {f"127.0.0.1:{self.server_port}", f"localhost:{self.server_port}"}
 
 
@@ -179,7 +200,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path == "/api/overview":
                 return self._json({**data.overview(conn), "chrome": chrome_ready(),
-                                   "background": os.environ.get(BACKGROUND_ENV) == "1"})
+                                   "background": os.environ.get(BACKGROUND_ENV) == "1",
+                                   "schedule": self.server.scheduler.status(data.load_or_empty(core.load_config))})
             if path == "/api/jobs":
                 return self._json(data.jobs(conn, q.get("status", ""), q.get("portal", ""),
                                             q.get("q", ""), _int(q.get("page"))))
@@ -193,6 +215,11 @@ class Handler(BaseHTTPRequestHandler):
                 rows = (data.actions(conn) if kind == "actions" else
                         data.followups(conn) if kind == "followup" else data.applications(conn, kind))
                 return self._json({"rows": rows})
+            if path == "/api/outcomes":
+                return self._json(data.outcomes.stats(conn))
+            if path == "/api/cv/gaps":
+                return self._json({"rows": data.tailor.cv_gaps(conn, core.load_profile(),
+                                                               core.min_score(core.load_config()))})
             if path == "/api/shot":
                 row = conn.execute("SELECT evidence FROM applications WHERE id=?",
                                    (_int(q.get("id")),)).fetchone()
@@ -217,6 +244,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             out["cvs"] = data.cv_files(conn)
             out["ai"] = settings.read_ai(conn) if out["config"] else None
+            out["schedule"] = self.server.scheduler.status(core.load_config()) if out["config"] else None
         finally:
             conn.close()
         out["problems"] = data.problems()
@@ -253,6 +281,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/settings/profile": lambda: self._save_profile(body),
             "/api/settings/screening": lambda: self._save(settings.save_screening, body),
             "/api/settings/config": lambda: self._save(settings.save_config, body),
+            "/api/settings/schedule": lambda: self._save(self._schedule, body),
             "/api/settings/ai": lambda: self._save(settings.save_ai, body),
             "/api/ai/forget": self._forget_key,
             "/api/ai/suggest": lambda: self._suggest(body),
@@ -271,6 +300,11 @@ class Handler(BaseHTTPRequestHandler):
     def _save(self, fn, body: dict) -> None:
         self._json({"message": "Tersimpan" if fn(body) else "Tidak ada perubahan",
                     "problems": data.problems()})
+
+    def _schedule(self, body: dict) -> bool:
+        changed = settings.save_schedule(body)
+        self.server.scheduler.arm()
+        return changed
 
     def _save_profile(self, body: dict) -> None:
         changed = settings.save_profile(body)
@@ -305,7 +339,9 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"message": "Aturan ditambahkan"})
 
     def _job(self, body: dict) -> None:
-        if self.server.runner.current_step() in APPLYING:
+        # kabar dari perusahaan tidak menyentuh antrean, jadi boleh dicatat kapan saja
+        note = str(body.get("action") or "") in (*data.OUTCOME_ACTIONS, *data.FOLLOWUP_ACTIONS)
+        if not note and self.server.runner.current_step() in APPLYING:
             raise ApiError(409, "Bot sedang mengolah antrean lamaran. Tunggu selesai atau hentikan dulu.")
         conn = core.connect()
         try:
@@ -410,6 +446,7 @@ def main() -> int:
         return 1
 
     core.ensure_out_dirs()
+    server.scheduler.start()
     print(f"Dashboard AutoApply: {url}")
     print("Biarkan jendela ini terbuka. Tekan Ctrl+C untuk menutup dashboard.")
     if not args.no_browser:
@@ -418,6 +455,7 @@ def main() -> int:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
+    server.scheduler.close()
     if server.runner.stop():
         print("Menunggu proses berhenti di titik yang aman. Jangan tutup jendela ini...")
         while server.runner.busy:
@@ -425,6 +463,7 @@ def main() -> int:
                 server.runner.join(1)
             except KeyboardInterrupt:
                 print("Masih menunggu: menutup sekarang bisa membuat lamaran terkirim tapi tidak tercatat.")
+    server.runner.join(5)       # hasil proses terjadwal sempat dicatat
     server.server_close()
     return 0
 

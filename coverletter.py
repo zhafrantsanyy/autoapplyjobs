@@ -271,10 +271,12 @@ class AiWriter:
     def __init__(self, conn, cfg: dict):
         self.opt = ai.options(cfg)
         self.on = self.opt["letters"]
+        self.min_score = core.min_score(cfg)
         self.left = ai.remaining(conn, "letter", self.opt["daily_limit"]) if self.on else 0
 
     def write(self, conn, profile: dict, job: dict, cv_text: str, lang: str) -> str | None:
-        if not self.on or self.left <= 0 or not job.get("description") or (job.get("score") or 0) < core.MIN_SCORE:
+        if not self.on or self.left <= 0 or not job.get("description") \
+                or (job.get("score") or 0) < self.min_score:
             return None
         self.left -= 1
         try:

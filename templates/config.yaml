@@ -33,6 +33,8 @@ exclude_title:               # dibuang saat pencarian (batas kata, bukan substri
 # Batas lamaran otomatis per 24 jam (proteksi akun; dihitung semua portal).
 # Mulai kecil (15-20). 0 = tidak boleh melamar sama sekali.
 daily_apply_limit: 20
+min_apply_score: 45          # skor minimal (0-100) supaya sebuah lowongan dilamar
+linkedin_queue_limit: 3      # lamaran LinkedIn yang disiapkan per proses; tetap kamu yang mengirim
 
 # Bantuan AI (opsional, memakai akun AI milikmu). Atur dari dashboard: Pengaturan > AI.
 # Key-nya disimpan terpisah di secrets/, bukan di file ini.
@@ -41,3 +43,10 @@ ai_letters: false            # tulis surat lamaran
 ai_model: opencode-go/deepseek-v4.1-flash
 ai_fallback: ""              # model cadangan, mis. opencode/deepseek-v4.1-flash; kosong = tidak ada
 ai_daily_limit: 10           # maksimal lowongan yang dinilai, dan surat yang ditulis, per 24 jam
+
+# Jadwal otomatis. Atur dari dashboard: Pengaturan > Jadwal. Hanya jalan selama AutoApply terbuka
+# dan komputer menyala (tidak sleep). Jam mengikuti jam komputer.
+schedule_enabled: false
+schedule_time: "09:00"
+schedule_days: [senin, selasa, rabu, kamis, jumat, sabtu, minggu]
+schedule_action: full        # full = cari dan lamar; search = cari saja
